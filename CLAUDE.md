@@ -52,6 +52,8 @@ References use book codes from `data/meta.json`, such as `"JHN 1:1-14"` or `"PSA
 - Fonts: Fraunces for display (`--display`, with `"SOFT" 100`), Lora for Scripture (`--serif`), Nunito for the interface (`--sans`).
 - Colors are CSS variables with light ("dawn harbor") and dark ("night sea") values. The hero scene has its own `--sky*`, `--sea-*`, `--lamp` and other variables.
 - The art is hand-drawn SVG in `app.js`: `HERO`, `MARK` (logo) and `LV_ART` (level scenes, from the shore to the deep). Color SVG shapes with `style="fill:var(--x)"`, because presentation attributes don't take `var()`.
+- Keep the art organic, never geometric: curved and uneven shapes, soft light from gradients, varied sizes. `HERO` builds its waves, stars and ripples from seeded random numbers (`seeded`, `waveLine`), so it looks hand made but is the same every visit. Don't put SVG filters inside `HERO`: the beam sweep repaints the scene every frame. The paper grain is a static CSS image on `.hero::after`. Clouds and gulls use the `day` class and only show in the light theme.
+- `MARK_ART` is copied into `src/app.html` (the rail logo and the favicon). `scripts/make_icons.py` holds a copy of the hero lighthouse for the home screen icons. Update those copies when the art changes.
 - Design phone-first and check 360px. From 960px wide, the tab bar becomes a side rail.
 
 ## Publishing the live app
