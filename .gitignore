@@ -1,0 +1,18 @@
+# build output (npm run build)
+dist/
+
+# Bible source downloads (scripts/fetch_sources.sh)
+data_raw/
+
+# test output and optional local fonts
+test/shots/
+test/fonts/
+__pycache__/
+*.pyc
+
+# tools and OS files
+node_modules/
+.DS_Store
+Thumbs.db
+*.bak
+.env

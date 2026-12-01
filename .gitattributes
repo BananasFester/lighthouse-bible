@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.sh text eol=lf
+# Generated Bible text: hidden from GitHub language stats and collapsed in diffs
+public/bible/** linguist-generated=true
+data/meta.json linguist-generated=true

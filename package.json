@@ -1,0 +1,16 @@
+{
+  "name": "lighthouse-bible",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lighthouse: a Bible reader with guided studies from simple to deep, for friends and family.",
+  "scripts": {
+    "build": "node build.mjs",
+    "serve": "node scripts/serve.mjs",
+    "start": "node build.mjs && node scripts/serve.mjs",
+    "test": "node build.mjs && python3 test/all.py",
+    "test:visual": "node build.mjs && python3 test/all.py --visual"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

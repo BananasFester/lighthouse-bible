@@ -1,0 +1,67 @@
+# Lighthouse Bible
+
+A Bible reader with leveled guided studies, built for the owner's friends and family (non-commercial). Plain JavaScript, no framework and no dependencies. The theme is Jesus as the light in the dark: a safe harbor for anyone coming to the light. Keep copy and art warm, gentle and welcoming.
+
+## Commands
+
+- `npm run build`: validates studies, plans and the verse of the day list, then writes `dist/` (`index.html` with `src/app.css`, `src/core.js` and `src/app.js` inlined, plus `studies.json` and `bible/` copied from `public/`). It fails on bad references, missing fields or any dash character.
+- `npm run serve`: serves `dist/` at http://localhost:8765.
+- `npm test`: builds, then runs `test/run.py` (no Claude, plain static hosting), `test/mock.py` (mocked `window.claude` capabilities) and `test/builder.py` (study builder). These need Python Playwright: `pip install -r test/requirements.txt` and `python -m playwright install chromium`, or set `CHROME_PATH`.
+- `npm run test:visual`: also saves screenshots to `test/shots/v-*.png` (phone light and dark, desktop, 360px). Look at them after any UI change. If Google Fonts is blocked in your environment, run `bash test/get_fonts.sh` first.
+- `node build.mjs --refs` lists every study passage, and `--plans` prints the reading plan days.
+
+## Rules
+
+- **No em dashes or en dashes** anywhere: app copy, study content, docs, commit messages, and text the app asks Claude to write (the prompts in `app.js` say so). The build rejects them in `src/app.*` and in study strings. If a regex needs them, write `\u2014` or `\u2013`.
+- **BSB is the default translation.** WEB and KJV are the other built-in texts. NASB, NASB 1995, NIV and ESV are copyrighted. They appear only as outside links (`EXT` in `app.js`: YouVersion and Bible Gateway URLs). Never add their text to the repo or the page.
+- **Everything must work without `window.claude`.** Capability features check `CAP.*`. Ask Claude and builder UI use the `ask-only` and `noask-only` classes, which follow `html.can-ask`. Storage falls back to localStorage.
+- **Keep the localStorage prefix `lampbible:`** (from the app's old name). Changing it would orphan people's saved notes.
+- **Claude artifact hosting limits** (the live app runs there):
+  - The content security policy blocks fetch to other hosts. Scripts must be inline (or from cdnjs and the like), styles inline or from Google Fonts, and images data:, blob: or inline SVG.
+  - The sandbox blocks alert, confirm, prompt, window.open, window.print and `<a download>`. Use `confirmBox`, `openSheet` and `toast`, and save files with `CAP.downloads.save`.
+  - Routes are plain hashes such as `#read-jhn-3-16` or `#study-meet-jesus`. Never use `#/path` or query strings, and never route names claude.ai reserves: settings, sidebar, customize, upgrade, downloads, comment-*.
+  - The viewer sets `data-theme="light"` or `"dark"` on `<html>`. The CSS handles that and `prefers-color-scheme`, so the app has no theme switch of its own.
+
+## Code map (`src/app.js`, by section comment)
+
+- **utilities, storage**: `Store` keeps the docs `prefs`, `marks` (highlights, bookmarks), `notes`, `prog` (reading, studies, plans, active days), `journal`, `memory`, `ans-<studyId>` (study answers) and `cs-<id>` (built studies). Each is saved to localStorage and, inside Claude, to the db collection `data/users/<userId>`. On the first snapshot, local data is migrated up.
+- **capabilities**: `initCaps` loads `sample`, `tts` and `downloads` into `CAP`.
+- **Bible text**: `loadBook(tr, bookIndex)` fetches `bible/<TR>/<CODE>.json`. Each chapter is `{c, v: [verses], m: layout digits, t: superscription, h: Psalm 119 headings}`.
+- **router**: `route` and `paintCurrent` map `location.hash` to a view function that returns `{tab, top, body, mount}`.
+- **views**: home (`HERO` harbor scene, verse of the day, levels), reader (verse selection dock), studies and sessions, study builder (`buildPrompt`, `askJSON`, `generateStudy`, `normalizeStudy`), plans, me (library, journal, memory verses, preferences, About), search.
+- **sheets, verse image** (canvas backgrounds in `BGS`), **ask Claude** (`openAsk`), **audio** (`Player`: Claude tts with a speechSynthesis fallback).
+- **actions**: `ACTS` maps `data-act` attribute values to handlers. All clicks are delegated from one listener.
+- `src/core.js`: `BOOKS`, `parseRef`, `formatRef`, `VOTD` (verse of the day refs), `PLANS` and `buildPlan`.
+
+## Study content (`src/studies.mjs`)
+
+A study has `id`, `level` (1 Simple, 2 Growing, 3 Deep, 4 Scholar), `title`, `topics` (from Jesus, Prayer, Faith, Family, Old Testament, Gospels, Letters, Wisdom, Theology, Prophecy), `minutes`, `summary`, `intro` and `sessions`.
+
+Each session needs:
+- `t` (title), `ref` (the passage), `ctx` (before you read)
+- `obs`, `int` and `app` (question lists for observe, interpret and apply)
+- `key` (memory verse) and `pray`
+
+Level 1 sessions also need `kids` (a family activity). Levels 3 and 4 need `words` (`{w: transliteration, o: original, l: "Greek" or "Hebrew", m: meaning}`). Optional fields are `xref` (cross references), `bg` (background) and `deeper`.
+
+References use book codes from `data/meta.json`, such as `"JHN 1:1-14"` or `"PSA 23"`. Write plain apostrophes and single quotes (') in the source. The build turns them into curly ones (’ and ‘), except in `id`, `ref`, `key`, `xref`, `topics` and `o`.
+
+## Design
+
+- Fonts: Fraunces for display (`--display`, with `"SOFT" 100`), Lora for Scripture (`--serif`), Nunito for the interface (`--sans`).
+- Colors are CSS variables with light ("dawn harbor") and dark ("night sea") values. The hero scene has its own `--sky*`, `--sea-*`, `--lamp` and other variables.
+- The art is hand-drawn SVG in `app.js`: `HERO`, `MARK` (logo) and `LV_ART` (level scenes, from the shore to the deep). Color SVG shapes with `style="fill:var(--x)"`, because presentation attributes don't take `var()`.
+- Design phone-first and check 360px. From 960px wide, the tab bar becomes a side rail.
+
+## Publishing the live app
+
+The live app is the Claude artifact "Lighthouse Bible" (slug `b89c2f11-2328-4cc3-9801-23b5989cc375`). It is published from `dist/`, and its files sit at the artifact root: `index.html`, `studies.json` and `bible/<TR>/<CODE>.json`. Publish only from a Claude session with the artifact tools, using publish files in patch mode:
+- `index.html` after app changes
+- `studies.json` when studies change
+- `bible/**` only when the Bible data changes
+
+The artifact already declares the `db`, `user`, `sample`, `tts` and `downloads` capabilities, and they persist across publishes. Don't redeclare them unless a new capability is needed.
+
+## Bible data pipeline
+
+`bash scripts/fetch_sources.sh` downloads the sources into `data_raw/`. Then `python3 scripts/build_bible.py` regenerates `public/bible/` and `data/meta.json`. The output is byte-identical to the committed files. Psalm superscriptions are split into `t`, and the WEB supplies the paragraph and poetry layout for all three translations.
