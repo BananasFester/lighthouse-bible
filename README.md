@@ -37,6 +37,18 @@ The live app is a Claude artifact called "Lighthouse Bible" on claude.ai. Inside
 
 `dist/` also works as a plain static site, on your own machine, GitHub Pages or S3. There, data stays in the browser's local storage, and Ask Claude and the study builder are hidden. Read aloud uses the browser's own voices.
 
+### GitHub Pages and the home screen app
+
+Every push to `main` runs `.github/workflows/pages.yml`, which builds with `node build.mjs --pwa` and publishes to GitHub Pages. The `--pwa` build adds what a phone or tablet needs to install the app: `pwa/manifest.webmanifest`, the icons in `pwa/icons/` and the service worker `pwa/sw.js`. The plain build leaves them out, so the Claude artifact is unchanged.
+
+To install it:
+- **iPhone or iPad:** open the Pages link in Safari, tap Share, then **Add to Home Screen**.
+- **Android:** open the link in Chrome, tap the menu, then **Install app** (or **Add to Home screen**).
+
+The installed app opens offline. Studies and plans are always there, and Bible chapters are saved once you've read them. Notes and highlights stay on that device. On an iPhone the home screen app keeps its own data, separate from Safari's.
+
+To redraw the icons after changing the art, run `python scripts/make_icons.py`.
+
 ## Project layout
 
 ```
@@ -48,6 +60,8 @@ src/core.js         book list, reference parsing, verse of the day list, reading
 src/studies.mjs     the guided study content
 public/bible/       Bible text: one JSON file per book, per translation
 data/meta.json      book codes and verse counts
+pwa/                manifest, icons and service worker for the GitHub Pages build
+.github/workflows/  the GitHub Pages deploy
 build.mjs           validates content and writes dist/
 scripts/serve.mjs   local server for dist/
 scripts/fetch_sources.sh, scripts/build_bible.py
@@ -87,18 +101,3 @@ The BSB has been in the public domain since 2023 and the WEB is public domain. T
 ## Updating the live app on Claude
 
 Claude Code works on the code here. To publish a new version of the live app, use a Claude chat that can publish artifacts. Ask it to build this repo and republish "Lighthouse Bible", or attach the built `dist/index.html`. Republishing keeps the app's link, its capabilities and everyone's saved data. CLAUDE.md has the details Claude needs.
-
-## Push to GitHub
-
-Create an empty repository on GitHub (no README or license), then run this in this folder:
-
-```
-git init
-git add .
-git commit -m "Lighthouse Bible"
-git branch -M main
-git remote add origin https://github.com/YOUR-NAME/YOUR-REPO.git
-git push -u origin main
-```
-
-If the GitHub repository already has a README or other files, run `git pull origin main --allow-unrelated-histories` before `git push`.

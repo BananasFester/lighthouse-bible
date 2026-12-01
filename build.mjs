@@ -2,10 +2,11 @@
 //   dist/index.html   src/app.html with app.css, core.js and app.js inlined
 //   dist/studies.json the guided studies from src/studies.mjs (validated, curly quotes)
 //   dist/bible/...    copied from public/ (per-book Bible JSON)
-// Usage: node build.mjs [--plans] [--refs]
+// Usage: node build.mjs [--pwa] [--plans] [--refs]
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 process.chdir(path.dirname(fileURLToPath(import.meta.url)));
@@ -72,12 +73,39 @@ fs.writeFileSync("dist/studies.json", "[\n" + out.map(s => JSON.stringify(s)).jo
 const tpl = fs.readFileSync("src/app.html", "utf8");
 const appSrc = fs.readFileSync("src/app.js", "utf8"), cssSrc = fs.readFileSync("src/app.css", "utf8");
 for (const [n, s] of [["app.js", appSrc], ["app.css", cssSrc], ["app.html", tpl]]) if (/[\u2014\u2013]/.test(s)) { console.error("dash found in " + n); process.exit(1); }
+// --pwa (the GitHub Pages build): add the manifest, home screen icons and offline service worker.
+// The plain build leaves them out, because the Claude artifact has no use for them.
+const PWA = process.argv.includes("--pwa");
+const PWA_HEAD = `<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f1f5f3">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#06131a">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Lighthouse">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<script>if ("serviceWorker" in navigator && window.isSecureContext && !window.claude) addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });</script>`;
 const html = tpl
+  .replace("<!--@@PWA@@-->\n", () => PWA ? PWA_HEAD + "\n" : "")
   .replace("/*@@CSS@@*/", () => cssSrc)
   .replace("/*@@COUNTS@@*/", () => "const COUNTS = " + JSON.stringify(meta.counts) + ";")
   .replace("/*@@CORE@@*/", () => coreSrc)
   .replace("/*@@APP@@*/", () => appSrc);
 fs.writeFileSync("dist/index.html", html);
+for (const f of ["sw.js", "manifest.webmanifest", "icons"]) fs.rmSync(path.join("dist", f), { recursive: true, force: true });
+if (PWA) {
+  copyDir("pwa", "dist");
+  const hash = (...parts) => { const h = crypto.createHash("sha1"); for (const p of parts) h.update(p); return h.digest("hex").slice(0, 10); };
+  const bibleFiles = [];
+  const list = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) list(p); else bibleFiles.push(p); } };
+  list("public/bible");
+  bibleFiles.sort();
+  const sw = fs.readFileSync("pwa/sw.js", "utf8")
+    .replace("@@SHELL@@", hash(html, fs.readFileSync("dist/studies.json"), fs.readFileSync("pwa/manifest.webmanifest")))
+    .replace("@@BIBLE@@", hash(...bibleFiles.flatMap(p => [p, fs.readFileSync(p)])));
+  fs.writeFileSync("dist/sw.js", sw);
+  console.log("pwa: manifest, icons and service worker added");
+}
 console.log(`ok: ${studies.length} studies, ${sessions} sessions, ${VOTD.length} votd, ${PLANS.length} plans; index.html ${(html.length / 1024).toFixed(0)} KB, studies.json ${(fs.statSync("dist/studies.json").size / 1024).toFixed(0)} KB`);
 if (process.argv.includes("--plans")) for (const p of PLANS) { const d = buildPlan(p); console.log(p.id, d.length, d.slice(0, 3).map(x => x.join(", ")).join(" | "), "...", d.slice(-2).map(x => x.join(", ")).join(" | ")); }
 if (process.argv.includes("--refs")) for (const s of studies) for (const x of s.sessions) console.log(s.id.padEnd(20), x.ref.padEnd(34), formatRef(x.ref));

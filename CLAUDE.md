@@ -5,6 +5,7 @@ A Bible reader with leveled guided studies, built for the owner's friends and fa
 ## Commands
 
 - `npm run build`: validates studies, plans and the verse of the day list, then writes `dist/` (`index.html` with `src/app.css`, `src/core.js` and `src/app.js` inlined, plus `studies.json` and `bible/` copied from `public/`). It fails on bad references, missing fields or any dash character.
+- `node build.mjs --pwa`: the GitHub Pages build. It also adds `pwa/` (manifest, icons, `sw.js` with cache versions filled in) and the matching head tags at `<!--@@PWA@@-->` in `src/app.html`. Never publish a `--pwa` build to the Claude artifact.
 - `npm run serve`: serves `dist/` at http://localhost:8765.
 - `npm test`: builds, then runs `test/run.py` (no Claude, plain static hosting), `test/mock.py` (mocked `window.claude` capabilities) and `test/builder.py` (study builder). These need Python Playwright: `pip install -r test/requirements.txt` and `python -m playwright install chromium`, or set `CHROME_PATH`.
 - `npm run test:visual`: also saves screenshots to `test/shots/v-*.png` (phone light and dark, desktop, 360px). Look at them after any UI change. If Google Fonts is blocked in your environment, run `bash test/get_fonts.sh` first.
@@ -61,6 +62,10 @@ The live app is the Claude artifact "Lighthouse Bible" (slug `b89c2f11-2328-4cc3
 - `bible/**` only when the Bible data changes
 
 The artifact already declares the `db`, `user`, `sample`, `tts` and `downloads` capabilities, and they persist across publishes. Don't redeclare them unless a new capability is needed.
+
+## GitHub Pages
+
+The repo is public on GitHub, and `.github/workflows/pages.yml` deploys a `--pwa` build to Pages on every push to `main`. That copy installs to phone and tablet home screens and works offline. The service worker serves the page and `studies.json` network first and caches Bible books after they're read. After changing the icon art, rerun `python scripts/make_icons.py`.
 
 ## Bible data pipeline
 
