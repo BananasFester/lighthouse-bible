@@ -7,7 +7,7 @@ A Bible reader with leveled guided studies, built for the owner's friends and fa
 - `npm run build`: validates studies, plans and the verse of the day list, then writes `dist/` (`index.html` with `src/app.css`, `src/core.js` and `src/app.js` inlined, plus `studies.json` and `bible/` copied from `public/`). It fails on bad references, missing fields or any dash character.
 - `node build.mjs --pwa`: the GitHub Pages build. It also adds `pwa/` (manifest, icons, `sw.js` with cache versions filled in) and the matching head tags at `<!--@@PWA@@-->` in `src/app.html`. Never publish a `--pwa` build to the Claude artifact.
 - `npm run serve`: serves `dist/` at http://localhost:8765.
-- `npm test`: builds, then runs `test/run.py` (no Claude, plain static hosting), `test/mock.py` (mocked `window.claude` capabilities), `test/builder.py` (study builder) and `test/family.py` (profiles, the picker, the kids' path and a full lesson, and profile sync). These need Python Playwright: `pip install -r test/requirements.txt` and `python -m playwright install chromium`, or set `CHROME_PATH`.
+- `npm test`: builds, then runs `test/run.py` (no Claude, plain static hosting), `test/mock.py` (mocked `window.claude` capabilities), `test/builder.py` (study builder), `test/family.py` (profiles, the picker, the kids' path and a full lesson, and profile sync) and `test/sync.py` (family sync between two devices, against an in-test fake of the sync server). These need Python Playwright: `pip install -r test/requirements.txt` and `python -m playwright install chromium`, or set `CHROME_PATH`.
 - `npm run test:visual`: also saves screenshots to `test/shots/v-*.png` (phone light and dark, desktop, 360px). Look at them after any UI change. If Google Fonts is blocked in your environment, run `bash test/get_fonts.sh` first.
 - `node build.mjs --refs` lists every study passage, and `--plans` prints the reading plan days.
 
@@ -70,6 +70,14 @@ The artifact already declares the `db`, `user`, `sample`, `tts` and `downloads` 
 ## GitHub Pages
 
 The repo is public on GitHub, and `.github/workflows/pages.yml` deploys a `--pwa` build to Pages on every push to `main`. That copy installs to phone and tablet home screens and works offline. The service worker serves the page and `studies.json` network first and caches Bible books after they're read. After changing the icon art, rerun `python scripts/make_icons.py`.
+
+## Family sync (installed app)
+
+The installed app has no Claude account behind it, so a family can sync through its own small server: `worker/sync.js`, a Cloudflare Worker with a D1 database (`worker/schema.sql`, `worker/wrangler.toml`). A family is named by a 12 character code that the app makes up (Me, Family, Make a family code) and people type on other devices (Join with a code). The server keeps only a hash of the code. API: `GET /pull?since=N`, `PUT /doc/<id>`, `DELETE /doc/<id>`, with the code in the `X-Family` header; each write takes the family's next `seq`, so devices ask for everything after the last one they saw.
+
+- In `app.js`, `SYNC_URL` is the Worker's address (family sync is hidden while it's empty). `famCol` looks like the Claude db collection to `Store` (`doc(id).set/delete`, `onSnapshot`) and polls every 15 seconds, and again when the app comes back to the screen. Inside Claude (`window.claude`) the Claude account syncs instead and the family code isn't offered.
+- The code lives in the device key `lampbible:fam`, beside `who`, `ui` and `bld`, which never sync. Making a code sends up every doc on the device (`Store.uploadAll`). Joining replaces the device's own docs with the family's.
+- Deploy: `cd worker`, then `npx wrangler@4 deploy`. Schema changes: `npx wrangler@4 d1 execute lighthouse-sync --remote --file schema.sql`.
 
 ## Bible data pipeline
 

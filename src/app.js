@@ -59,9 +59,75 @@ const withDef = (k, v) => DEF[k] ? Object.assign(clone(DEF[k]), v || {}) : (v ||
 // so nothing saved before profiles existed is lost; everyone else's keys start with "p-<id>-".
 // The profile list and studies made with Claude are shared by the whole family.
 const isShared = k => k === "profiles" || k.indexOf("cs-") === 0;
+// Is this stored id one of the synced docs (and not a device setting such as who, ui or fam)?
+const isDocId = id => isShared(id) || ownKey(id.replace(PERSONAL, ""));
+
+// ---- family sync for the installed app ----
+// Inside Claude, docs sync to the viewer's Claude account. The installed app (GitHub Pages) has no account,
+// so a family can sync through its own small server instead (worker/sync.js), named by a family code that
+// people type on each device. SYNC_URL is that server's address; family sync is hidden while it's empty.
+const SYNC_URL = "https://lighthouse-sync.lighthouse-bible.workers.dev";
+const syncURL = () => window.__LH_SYNC || SYNC_URL;
+const hasClaude = () => !!(window.claude && typeof window.claude.use === "function");
+const famOK = () => !!syncURL() && !hasClaude();
+const famCode = () => (lsGet("fam") || {}).code || "";
+const CODE_AB = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const normCode = v => String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+const fmtCode = c => c.replace(/(.{4})(?=.)/g, "$1-");
+const newCode = () => Array.from(crypto.getRandomValues(new Uint32Array(12)), n => CODE_AB[n % CODE_AB.length]).join("");
+// Looks like the Claude db collection to Store (doc(id).set and delete, and onSnapshot), so the same
+// syncing code serves both. It asks the server for changes every 15 seconds while the app is open.
+function famCol(base, code) {
+  const cache = new Map();
+  let since = 0, timer = null, live = true, busy = false, ready = false;
+  const fail = res => { const e = new Error("sync " + (res ? res.status : "offline")); e.code = res && res.status === 413 ? "quota_exceeded" : "unavailable"; return e; };
+  const req = async (method, path, body) => {
+    let res;
+    try { res = await fetch(base + path, { method, headers: body ? { "X-Family": code, "Content-Type": "application/json" } : { "X-Family": code }, body, cache: "no-store" }); }
+    catch (e) { throw fail(null); }
+    if (!res.ok) throw fail(res);
+    return res.json();
+  };
+  return {
+    doc: id => ({
+      set: async d => { await req("PUT", "/doc/" + encodeURIComponent(id), JSON.stringify(d)); cache.set(id, d); },
+      delete: async () => { await req("DELETE", "/doc/" + encodeURIComponent(id)); cache.delete(id); }
+    }),
+    onSnapshot(next) {
+      const snap = () => ({ docs: Array.from(cache, ([id, d]) => ({ id, data: () => d })), metadata: { fromCache: false } });
+      const pull = async () => {
+        if (!live || busy) return;
+        busy = true;
+        try {
+          let changed = !ready, j;
+          do {
+            j = await req("GET", "/pull?since=" + since);
+            for (const d of j.docs) {
+              since = Math.max(since, d.seq);
+              if (d.data == null) changed = cache.delete(d.id) || changed;
+              else { cache.set(d.id, d.data); changed = true; }
+            }
+          } while (j.more && live);
+          ready = true;
+          if (changed && live) next(snap());
+        } catch (e) { /* offline: the next tick tries again */ }
+        busy = false;
+      };
+      const tick = () => {
+        clearTimeout(timer);
+        if (!live) return;
+        pull().then(() => { if (live) { clearTimeout(timer); timer = setTimeout(tick, document.hidden ? 60000 : 15000); } });
+      };
+      const wake = () => { if (!document.hidden) tick(); };
+      document.addEventListener("visibilitychange", wake); addEventListener("online", wake); addEventListener("focus", wake);
+      tick();
+      return () => { live = false; clearTimeout(timer); document.removeEventListener("visibilitychange", wake); removeEventListener("online", wake); removeEventListener("focus", wake); };
+    }
+  };
+}
 const PERSONAL = /^p-[a-z0-9]+-/;
 const Store = {
-  docs: {}, ns: "", out: {}, writing: {}, timers: {}, have: new Set(), gone: new Set(), col: null, state: "local", confirmed: false,
+  docs: {}, ns: "", out: {}, writing: {}, timers: {}, have: new Set(), gone: new Set(), kind: "", pushAll: false, col: null, state: "local", confirmed: false,
   sid(k) { return isShared(k) ? k : this.ns + k; },
   keyOf(id) {
     if (isShared(id)) return id;
@@ -104,6 +170,11 @@ const Store = {
     for (const k in this.docs) { const id = this.sid(k); if (!this.have.has(id) && stable(this.docs[k]) !== stable(withDef(k, null))) this.out[id] = this.docs[k]; }
     for (const id in this.out) this.schedule(id, 300);
   },
+  // Send up every doc on this device that the account doesn't have, everyone's: used when a family code is made.
+  uploadAll() {
+    for (const id of lsKeys()) { if (this.have.has(id) || !isDocId(id)) continue; const v = lsGet(id); if (v != null) this.out[id] = v; }
+    for (const id in this.out) this.schedule(id, 300);
+  },
   // Erase a doc on this device and in the account (used when someone is removed from the family).
   drop(id) {
     lsDel(id); delete this.out[id]; clearTimeout(this.timers[id]); this.gone.add(id);
@@ -111,13 +182,22 @@ const Store = {
   },
   goLocal() { this.col = null; this.state = "local"; if (this.unsub) { try { this.unsub(); } catch (e) {} this.unsub = null; } syncUI(); },
   async connect() {
-    if (!window.claude || typeof window.claude.use !== "function") return;
+    if (!hasClaude()) {
+      if (famOK() && famCode()) { this.kind = "family"; this.attach(famCol(syncURL(), famCode())); }
+      return;
+    }
+    this.kind = "claude";
     this.state = "connecting"; syncUI();
     let db = null, user = null, id = null;
     try { [db, user] = await Promise.all([window.claude.use("db"), window.claude.use("user")]); } catch (e) {}
     if (db && user) { try { id = await user.id(); } catch (e) {} }
     if (!db || !id) { this.state = "local"; syncUI(); return; }
-    try { this.col = db.collection("data/users/" + id); } catch (e) { this.state = "local"; syncUI(); return; }
+    let col;
+    try { col = db.collection("data/users/" + id); } catch (e) { this.state = "local"; syncUI(); return; }
+    this.attach(col);
+  },
+  attach(col) {
+    this.col = col; this.confirmed = false; this.have = new Set(); this.state = "connecting"; syncUI();
     const timer = setTimeout(() => { if (!this.confirmed) { this.state = "slow"; syncUI(); } }, 10000);
     this.unsub = this.col.onSnapshot(snap => {
       let changed = false, people = false;
@@ -134,6 +214,7 @@ const Store = {
       if (!snap.metadata.fromCache && !this.confirmed) {
         this.confirmed = true; clearTimeout(timer); this.state = "cloud";
         this.upload();
+        if (this.pushAll) { this.pushAll = false; this.uploadAll(); }
         syncUI();
       }
       if (people) peopleChanged();
@@ -144,7 +225,10 @@ const Store = {
 function syncUI() { const el = $("#sync"); if (el) el.innerHTML = syncHTML(); }
 function syncHTML() {
   const s = Store.state;
-  const m = s === "cloud" ? ["var(--ok)", "Synced to your Claude account. Your notes follow you to any device."]
+  const m = Store.kind === "family" && s !== "local" ? (s === "cloud" ? ["var(--ok)", "Family sync is on. Profiles and progress follow your family to every device with your family code."]
+      : s === "connecting" ? ["var(--gilt)", "Connecting to family sync..."]
+      : ["var(--warn)", "Can't reach family sync right now. Changes are saved on this device and will sync when it reconnects."])
+    : s === "cloud" ? ["var(--ok)", "Synced to your Claude account. Your notes follow you to any device."]
     : s === "connecting" ? ["var(--gilt)", "Connecting to your Claude account..."]
     : s === "slow" ? ["var(--warn)", "Can't reach sync right now. Changes are saved on this device and will sync when it reconnects."]
     : ["var(--ink3)", "Saved on this device only."];
@@ -155,7 +239,7 @@ function syncHTML() {
 const CAP = { sample: null, tts: null, downloads: null, sampleKnown: false };
 function initCaps() {
   if ("speechSynthesis" in window) root.classList.add("can-listen");
-  if (!window.claude || typeof window.claude.use !== "function") return;
+  if (!hasClaude()) { Store.connect(); return; }
   window.claude.use("sample").then(s => { CAP.sample = s; CAP.sampleKnown = true; askUI(); if (curHash === "studies-new") paintCurrent(true); }).catch(() => { CAP.sampleKnown = true; });
   window.claude.use("tts").then(t => {
     if (!t) return;
@@ -327,6 +411,65 @@ async function makeMain(id) {
   Store.load(nsOf(ME.p)); MEM = null; R.plan = null;
   applyPerson(); paintCurrent(true);
   toast(firstName(x) + " is the main profile now");
+}
+// ---- family sync: make a code, join with one, stop ----
+function famCard() {
+  if (!famOK()) return "";
+  const code = famCode();
+  if (code) return `<div class="card famsync"><div class="row">${ico("refresh")}<span class="grow"><b>Family sync is on</b><br><span class="small muted">To add a phone or tablet, open Lighthouse on it, go to Me, then Family, tap Join with a code and type:</span></span></div>
+    <div class="famcode"><span>${esc(fmtCode(code))}</span><button class="ibtn" data-act="fam-copy" aria-label="Copy the family code">${ico("copy", "sm")}</button></div>
+    <p class="tiny muted" style="margin:0 0 6px">Anyone with this code can see and change your family's profiles and progress, so share it only with your family.</p>
+    <button class="btn ghost" data-act="fam-stop" style="padding-left:0">Stop syncing on this device</button></div>`;
+  return `<div class="card famsync"><div class="row">${ico("refresh")}<span class="grow"><b>Use Lighthouse on more devices</b><br><span class="small muted">${people().length ? "Make a family code, then type it on your other phones and tablets. Everyone picks their name and keeps going where they left off." : "Already set up your family on another phone or tablet? Join with its family code."}</span></span></div>
+    <div class="pacts">${people().length ? `<button class="btn" data-act="fam-create">${ico("plus", "sm")}Make a family code</button>` : ""}<button class="btn sec" data-act="fam-join">${ico("link", "sm")}Join with a code</button></div></div>`;
+}
+function famCreate() {
+  const code = newCode();
+  lsSet("fam", { code });
+  Store.goLocal(); Store.pushAll = true; Store.connect();
+  paintCurrent(true);
+  openSheet({
+    title: "Your family code",
+    body: `<div class="famcode big"><span>${esc(fmtCode(code))}</span><button class="ibtn" data-act="fam-copy" aria-label="Copy the family code">${ico("copy", "sm")}</button></div>
+      <p class="small muted" style="margin:0 0 8px">On each phone or tablet: open Lighthouse, go to Me, then Family, tap <b>Join with a code</b> and type this code. You'll find it here again any time.</p>
+      <p class="tiny muted" style="margin:0">Keep it within your family: anyone with the code can see and change your family's profiles and progress.</p>`,
+    foot: `<button class="btn" data-act="sheet-close">Done</button>`
+  });
+}
+function sheetFamJoin() {
+  openSheet({
+    title: "Join your family",
+    body: `<p class="small muted" style="margin:0 0 14px">Type the family code from a device that already has your family. It's under Me, then Family.</p>
+      <div class="field"><label for="fam-in">Family code</label><input type="text" id="fam-in" class="famin" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="20" placeholder="ABCD-EFGH-JKMN"></div>`,
+    foot: `<button class="btn sec" data-act="sheet-close">Cancel</button><button class="btn" data-act="fam-join-go">Join</button>`
+  });
+  setTimeout(() => { const i = $("#fam-in"); if (i) { i.focus(); i.addEventListener("keydown", e => { if (e.key === "Enter") famJoin(i.value); }); } }, 50);
+}
+async function famJoin(raw) {
+  const code = normCode(raw);
+  if (code.length !== 12) { toast("A family code has 12 letters and numbers"); return; }
+  let j;
+  try { const r = await fetch(syncURL() + "/pull?since=0", { headers: { "X-Family": code }, cache: "no-store" }); if (!r.ok) throw new Error(); j = await r.json(); }
+  catch (e) { toast("Couldn't reach family sync. Check your connection."); return; }
+  if (!j.docs.some(d => d.id === "profiles" && d.data)) { toast("No family has that code. Check it and try again."); return; }
+  const local = lsKeys().filter(isDocId);
+  const mine = people().length > 0 || local.some(id => { const k = isShared(id) ? id : id.replace(PERSONAL, ""); return k !== "prefs" && stable(lsGet(id)) !== stable(withDef(k, null)); });
+  if (mine && !(await confirmBox("Join this family?", "The profiles, notes and progress saved on this device will be replaced by your family's.", "Join"))) return;
+  Store.goLocal(); Store.kind = "";
+  for (const id of local) lsDel(id);
+  lsDel("who"); lsSet("fam", { code });
+  Store.load(""); Object.assign(ME, { p: null, chosen: false, picking: false }); MEM = null; R.plan = null; L = null;
+  applyPerson();
+  if ($("#layer").firstChild) closeSheet(true);
+  go("#home");
+  toast("Joining your family...");
+  Store.connect();
+}
+async function famStop() {
+  if (!(await confirmBox("Stop syncing on this device?", "Everything stays on this device, but changes here won't reach your family's other devices, and theirs won't come here.", "Stop syncing"))) return;
+  lsDel("fam"); Store.goLocal(); Store.kind = "";
+  paintCurrent(true);
+  toast("Family sync is off on this device");
 }
 async function removePerson(id) {
   const x = personById(id); if (!x || x.main) return;
@@ -1536,8 +1679,9 @@ function vMeSub(kind) {
         <div class="list">${list.map(x => { const now = ME.p && ME.p.id === x.id; return `<div class="card person"><div class="row">${avatar(x)}<span class="grow"><b>${esc(x.name)}</b>${now ? ` <span class="tag gold">Reading now</span>` : ""}<br><span class="small muted">${esc(personLine(x))}</span></span></div>
           <div class="pacts">${now ? "" : `<button class="btn" data-act="who-pick" data-id="${esc(x.id)}" aria-label="Switch to ${esc(x.name)}">${ico("users", "sm")}Switch</button>`}<button class="btn sec" data-act="pf-edit" data-id="${esc(x.id)}" aria-label="Edit ${esc(x.name)}">${ico("note", "sm")}Edit</button>${x.main ? "" : `<button class="btn ghost" data-act="pf-del" data-id="${esc(x.id)}" aria-label="Remove ${esc(x.name)}" style="color:#b3263a">${ico("trash", "sm")}Remove</button>`}</div></div>`; }).join("")}</div>
         <button class="btn block" data-act="who-add" style="margin-top:14px">${ico("plus", "sm")}Add someone</button>
+        ${famCard()}
         <p class="small muted" style="margin:16px 4px 0">${esc(firstName(list.find(x => x.main) || list[0]))} is the main profile, so it can't be removed. To change that, tap Edit on someone else. Studies made with Claude are shared by everyone. Profiles keep each person's things tidy, but they aren't locked: anyone using this device can open any profile.</p>`
-        : `<div class="empty">${ico("users")}<p>Reading with your family? Give each person their own place in Lighthouse: their own notes, highlights and progress. Kids get a home made just for them, with Bible stories they can read or listen to.</p><button class="btn" data-act="who-add">${ico("plus", "sm")}Set up family profiles</button></div>`
+        : `<div class="empty">${ico("users")}<p>Reading with your family? Give each person their own place in Lighthouse: their own notes, highlights and progress. Kids get a home made just for them, with Bible stories they can read or listen to.</p><button class="btn" data-act="who-add">${ico("plus", "sm")}Set up family profiles</button></div>${famCard()}`
     };
   }
   if (kind === "prefs") {
@@ -1989,6 +2133,11 @@ const ACTS = {
   "who-add": () => sheetPerson(null, !people().length),
   "pf-edit": el => sheetPerson(el.dataset.id),
   "pf-main": el => makeMain(el.dataset.id),
+  "fam-create": () => famCreate(),
+  "fam-join": () => sheetFamJoin(),
+  "fam-join-go": () => famJoin($("#fam-in").value),
+  "fam-copy": () => copyText(fmtCode(famCode())),
+  "fam-stop": () => famStop(),
   "pf-sex": el => { PF.sex = PF.sex === el.dataset.v ? "" : el.dataset.v; $$("[data-act=pf-sex]").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === PF.sex)); },
   "pf-color": el => { PF.color = +el.dataset.i; $$("[data-act=pf-color]").forEach(b => b.setAttribute("aria-pressed", b === el)); },
   "pf-save": el => savePerson(el.dataset.id),

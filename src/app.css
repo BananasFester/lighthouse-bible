@@ -542,3 +542,11 @@ body.lesson #view{max-width:640px;padding:14px 18px 190px}
 @media (prefers-reduced-motion:reduce){.bub,.winstars span,.shake{animation:none}.confetti{display:none}}
 .pacts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .pacts .btn{min-height:42px;padding:0 14px;font-size:14.5px}
+/* family sync */
+.famsync{margin-top:16px}
+.famsync .row>.i{color:var(--accent);flex:none;align-self:flex-start;margin-top:2px}
+.famsync .pacts{margin-top:14px}
+.famcode{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:14px 0 10px;padding:12px 8px 12px 16px;border-radius:16px;background:var(--paper2,var(--paper3));border:1px dashed var(--line)}
+.famcode span{font:800 22px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:2px}
+.famcode.big span{font-size:clamp(22px,7vw,28px)}
+.famin{font:800 22px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace !important;letter-spacing:2px;text-transform:uppercase}

@@ -1,0 +1,9 @@
+# Family sync for the installed Lighthouse app (GitHub Pages). Deploy with: npx wrangler deploy (from this folder).
+name = "lighthouse-sync"
+main = "sync.js"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "lighthouse-sync"
+database_id = "d9664229-f47e-4186-9792-186e589a0c62"
