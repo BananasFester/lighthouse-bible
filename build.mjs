@@ -14,8 +14,8 @@ const meta = JSON.parse(fs.readFileSync("data/meta.json", "utf8"));
 const coreSrc = fs.readFileSync("src/core.js", "utf8");
 const ctx = { COUNTS: meta.counts };
 vm.createContext(ctx);
-vm.runInContext(coreSrc + "\n;this.parseRef=parseRef;this.formatRef=formatRef;this.VOTD=VOTD;this.PLANS=PLANS;this.buildPlan=buildPlan;this.BOOKS=BOOKS;", ctx);
-const { parseRef, formatRef, VOTD, PLANS, buildPlan } = ctx;
+vm.runInContext(coreSrc + "\n;this.parseRef=parseRef;this.formatRef=formatRef;this.VOTD=VOTD;this.PLANS=PLANS;this.buildPlan=buildPlan;this.BOOKS=BOOKS;this.KID_VOTD=KID_VOTD;this.STORIES=STORIES;", ctx);
+const { parseRef, formatRef, VOTD, KID_VOTD, STORIES, PLANS, buildPlan } = ctx;
 
 const { studies } = await import("./src/studies.mjs?" + Date.now());
 const errors = [];
@@ -49,6 +49,15 @@ for (const s of studies) {
 }
 VOTD.forEach(r => chk(r, "VOTD"));
 if (new Set(VOTD).size !== VOTD.length) errors.push("dup VOTD");
+KID_VOTD.forEach(r => chk(r, "KID_VOTD"));
+if (new Set(KID_VOTD).size !== KID_VOTD.length) errors.push("dup KID_VOTD");
+const storyIds = new Set();
+for (const s of STORIES) {
+  if (storyIds.has(s.id)) errors.push("dup story " + s.id); storyIds.add(s.id);
+  for (const f of ["id","t","ref","tease","q","pray"]) if (!s[f]) errors.push(`missing ${f} in story ${s.id}`);
+  chk(s.ref, "story " + s.id);
+  if (/[—–]/.test(s.t + s.tease + s.q + s.pray)) errors.push("dash in story " + s.id);
+}
 for (const p of PLANS) {
   const days = buildPlan(p);
   if (days.length !== p.days) errors.push(`plan ${p.id} has ${days.length} days`);
@@ -106,6 +115,6 @@ if (PWA) {
   fs.writeFileSync("dist/sw.js", sw);
   console.log("pwa: manifest, icons and service worker added");
 }
-console.log(`ok: ${studies.length} studies, ${sessions} sessions, ${VOTD.length} votd, ${PLANS.length} plans; index.html ${(html.length / 1024).toFixed(0)} KB, studies.json ${(fs.statSync("dist/studies.json").size / 1024).toFixed(0)} KB`);
+console.log(`ok: ${studies.length} studies, ${sessions} sessions, ${VOTD.length} votd, ${STORIES.length} stories, ${PLANS.length} plans; index.html ${(html.length / 1024).toFixed(0)} KB, studies.json ${(fs.statSync("dist/studies.json").size / 1024).toFixed(0)} KB`);
 if (process.argv.includes("--plans")) for (const p of PLANS) { const d = buildPlan(p); console.log(p.id, d.length, d.slice(0, 3).map(x => x.join(", ")).join(" | "), "...", d.slice(-2).map(x => x.join(", ")).join(" | ")); }
 if (process.argv.includes("--refs")) for (const s of studies) for (const x of s.sessions) console.log(s.id.padEnd(20), x.ref.padEnd(34), formatRef(x.ref));

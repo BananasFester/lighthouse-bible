@@ -5,7 +5,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DIST = HERE.parent / "dist"
-SUITES = ["run.py", "mock.py", "builder.py"]
+SUITES = ["run.py", "mock.py", "builder.py", "family.py"]
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):

@@ -40,47 +40,74 @@ const DEF = {
   prefs: { tr: "BSB", fs: 19, font: "serif", lh: 1.7, vn: true, askLv: 2, last: { b: 42, c: 1 } },
   marks: { hl: {}, bm: {} },
   notes: { n: {} },
-  prog: { st: {}, pl: {}, rd: {}, days: [] },
+  prog: { st: {}, pl: {}, rd: {}, sto: {}, days: [] },
   journal: { items: [] },
-  memory: { items: [] }
+  memory: { items: [] },
+  profiles: { list: [] }
 };
 
 // ================= storage: this device + the viewer's Claude account =================
 const LS = "lampbible:";
 const lsGet = k => { try { const v = localStorage.getItem(LS + k); return v ? JSON.parse(v) : null; } catch (e) { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(LS + k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } };
+const lsDel = k => { try { localStorage.removeItem(LS + k); } catch (e) { /* storage unavailable */ } };
 const lsKeys = () => { try { return Object.keys(localStorage).filter(k => k.indexOf(LS) === 0).map(k => k.slice(LS.length)); } catch (e) { return []; } };
 const stable = o => JSON.stringify(o, (k, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.keys(v).sort().reduce((a, x) => { a[x] = v[x]; return a; }, {}) : v);
 const withDef = (k, v) => DEF[k] ? Object.assign(clone(DEF[k]), v || {}) : (v || {});
 
+// Each person in the family has their own docs. The first person keeps the original keys (prefs, marks...),
+// so nothing saved before profiles existed is lost; everyone else's keys start with "p-<id>-".
+// The profile list and studies made with Claude are shared by the whole family.
+const isShared = k => k === "profiles" || k.indexOf("cs-") === 0;
+const PERSONAL = /^p-[a-z0-9]+-/;
 const Store = {
-  docs: {}, dirty: new Set(), writing: {}, timers: {}, col: null, state: "local", confirmed: false,
-  init() {
-    for (const k in DEF) this.docs[k] = withDef(k, lsGet(k));
-    for (const k of lsKeys()) if (k.indexOf("ans-") === 0 || k.indexOf("cs-") === 0) this.docs[k] = lsGet(k) || {};
+  docs: {}, ns: "", out: {}, writing: {}, timers: {}, have: new Set(), col: null, state: "local", confirmed: false,
+  sid(k) { return isShared(k) ? k : this.ns + k; },
+  keyOf(id) {
+    if (isShared(id)) return id;
+    if (this.ns) return id.indexOf(this.ns) === 0 ? id.slice(this.ns.length) : null;
+    return PERSONAL.test(id) ? null : id;
+  },
+  load(ns) {
+    this.ns = ns || ""; this.docs = {};
+    for (const k in DEF) this.docs[k] = withDef(k, lsGet(this.sid(k)));
+    for (const id of lsKeys()) { const k = this.keyOf(id); if (k && (k.indexOf("ans-") === 0 || k.indexOf("cs-") === 0)) this.docs[k] = lsGet(id) || {}; }
   },
   get(k) { if (!this.docs[k]) this.docs[k] = withDef(k, null); return this.docs[k]; },
   save(k) {
-    lsSet(k, this.docs[k]);
-    this.dirty.add(k);
-    if (this.col && this.confirmed) this.schedule(k, 700);
+    const id = this.sid(k);
+    lsSet(id, this.docs[k]);
+    this.out[id] = this.docs[k];
+    if (this.col && this.confirmed) this.schedule(id, 700);
   },
-  schedule(k, ms) { clearTimeout(this.timers[k]); this.timers[k] = setTimeout(() => this.flush(k), ms); },
-  async flush(k) {
-    if (!this.col || this.writing[k] || !this.dirty.has(k)) return;
-    this.dirty.delete(k);
-    this.writing[k] = true;
-    try { await this.col.doc(k).set(clone(this.docs[k])); }
-    catch (e) { this.fail(k, e); }
-    this.writing[k] = false;
-    if (this.dirty.has(k) && this.col) this.schedule(k, 400);
+  schedule(id, ms) { clearTimeout(this.timers[id]); this.timers[id] = setTimeout(() => this.flush(id), ms); },
+  async flush(id) {
+    if (!this.col || this.writing[id] || !(id in this.out)) return;
+    const data = this.out[id]; delete this.out[id];
+    this.writing[id] = true;
+    let ok = true;
+    try { await this.col.doc(id).set(clone(data)); }
+    catch (e) { ok = false; this.fail(id, data, e); }
+    this.writing[id] = false;
+    if (ok && id in this.out && this.col) this.schedule(id, 400);
   },
-  fail(k, e) {
+  fail(id, data, e) {
     const code = e && e.code;
-    if (code === "unavailable") { this.dirty.add(k); this.schedule(k, 1500 + Math.random() * 2500); return; }
-    if (code === "quota_exceeded") { this.dirty.add(k); toast("Your synced storage is full. Remove some notes or highlights."); return; }
-    if (code === "resource_exhausted") { this.dirty.add(k); this.schedule(k, 8000); return; }
+    if (!(id in this.out)) this.out[id] = data;
+    if (code === "unavailable") { this.schedule(id, 1500 + Math.random() * 2500); return; }
+    if (code === "quota_exceeded") { toast("Your synced storage is full. Remove some notes or highlights."); return; }
+    if (code === "resource_exhausted") { this.schedule(id, 8000); return; }
     this.goLocal();
+  },
+  // Send up what this device has and the account doesn't: the first sync, and a person's data the first time they're chosen.
+  upload() {
+    for (const k in this.docs) { const id = this.sid(k); if (!this.have.has(id) && stable(this.docs[k]) !== stable(withDef(k, null))) this.out[id] = this.docs[k]; }
+    for (const id in this.out) this.schedule(id, 300);
+  },
+  // Erase a doc on this device and in the account (used when someone is removed from the family).
+  drop(id) {
+    lsDel(id); delete this.out[id]; clearTimeout(this.timers[id]);
+    if (this.col && this.have.has(id)) { const d = this.col.doc(id); if (d && typeof d.delete === "function") Promise.resolve(d.delete()).catch(() => {}); }
   },
   goLocal() { this.col = null; this.state = "local"; if (this.unsub) { try { this.unsub(); } catch (e) {} this.unsub = null; } syncUI(); },
   async connect() {
@@ -93,21 +120,24 @@ const Store = {
     try { this.col = db.collection("data/users/" + id); } catch (e) { this.state = "local"; syncUI(); return; }
     const timer = setTimeout(() => { if (!this.confirmed) { this.state = "slow"; syncUI(); } }, 10000);
     this.unsub = this.col.onSnapshot(snap => {
-      let changed = false;
+      let changed = false, people = false;
+      this.have = new Set(snap.docs.map(d => d.id));
       for (const d of snap.docs) {
-        const k = d.id, data = d.data();
-        if (!data || this.dirty.has(k) || this.writing[k]) continue;
+        const id = d.id, data = d.data();
+        if (!data || id in this.out || this.writing[id]) continue;
+        const k = this.keyOf(id);
+        // another person's doc: keep this device's copy current, so switching to them needs no wait
+        if (k == null) { if (stable(data) !== stable(lsGet(id))) lsSet(id, data); continue; }
         const next = withDef(k, clone(data));
-        if (stable(next) !== stable(this.docs[k])) { this.docs[k] = next; lsSet(k, next); changed = true; }
+        if (stable(next) !== stable(this.docs[k])) { this.docs[k] = next; lsSet(id, next); if (k === "profiles") people = true; else changed = true; }
       }
       if (!snap.metadata.fromCache && !this.confirmed) {
         this.confirmed = true; clearTimeout(timer); this.state = "cloud";
-        const have = new Set(snap.docs.map(d => d.id));
-        for (const k in this.docs) if (!have.has(k) && stable(this.docs[k]) !== stable(withDef(k, null))) this.dirty.add(k);
-        for (const k of this.dirty) this.schedule(k, 300);
+        this.upload();
         syncUI();
       }
-      if (changed) remoteRefresh();
+      if (people) peopleChanged();
+      else if (changed) remoteRefresh();
     }, () => { clearTimeout(timer); this.goLocal(); });
   }
 };
@@ -126,7 +156,7 @@ const CAP = { sample: null, tts: null, downloads: null, sampleKnown: false };
 function initCaps() {
   if ("speechSynthesis" in window) root.classList.add("can-listen");
   if (!window.claude || typeof window.claude.use !== "function") return;
-  window.claude.use("sample").then(s => { CAP.sample = s; CAP.sampleKnown = true; root.classList.toggle("can-ask", !!s); if (curHash === "studies-new") paintCurrent(true); }).catch(() => { CAP.sampleKnown = true; });
+  window.claude.use("sample").then(s => { CAP.sample = s; CAP.sampleKnown = true; askUI(); if (curHash === "studies-new") paintCurrent(true); }).catch(() => { CAP.sampleKnown = true; });
   window.claude.use("tts").then(t => {
     if (!t) return;
     CAP.tts = t; root.classList.add("can-listen");
@@ -134,6 +164,140 @@ function initCaps() {
   }).catch(() => {});
   window.claude.use("downloads").then(d => { CAP.downloads = d; }).catch(() => {});
   Store.connect();
+}
+
+// Ask Claude shows when Claude is here and the person reading may use it (parents can turn it off for a child).
+const canAsk = () => !!CAP.sample && askOK();
+const askUI = () => root.classList.toggle("can-ask", canAsk());
+
+// ================= people: family profiles =================
+// A profile: { id, name, age, ageYr (the year the age was given), sex: "b" | "g" | "", color, ask, main }.
+// The main profile is the first one made: it owns everything saved before profiles existed.
+const AV = ["#e8705a", "#e5a12f", "#3fa796", "#4285c4", "#8a6fd1", "#d9628f", "#5f8f6c", "#c47a3a"];
+const ME = { p: null, picking: false, chosen: false };
+const people = () => Store.get("profiles").list;
+const personById = id => people().find(x => x.id === id);
+const nsOf = x => !x || x.main ? "" : "p-" + x.id + "-";
+const ageOf = x => x && x.age != null && x.age !== "" ? +x.age + Math.max(0, new Date().getFullYear() - (x.ageYr || new Date().getFullYear())) : null;
+// Kids 12 and under get the kids' home; their age shapes Ask Claude too.
+const kidAge = () => { const a = ageOf(ME.p); return a != null && a <= 12 ? a : 0; };
+const teenAge = () => { const a = ageOf(ME.p); return a != null && a > 12 && a < 18 ? a : 0; };
+const askOK = () => !kidAge() || ME.p.ask !== false;
+const firstName = x => String(x && x.name || "").trim().split(/\s+/)[0];
+const avatar = (x, cls) => `<span class="av${cls ? " " + cls : ""}" style="--av:${AV[(x && x.color) || 0] || AV[0]}" aria-hidden="true">${esc((Array.from(String(x && x.name || "?").trim())[0] || "?").toUpperCase())}</span>`;
+function personLine(x) {
+  const a = ageOf(x);
+  if (a == null) return x.main ? "Owner of this Lighthouse" : "";
+  return "Age " + a + (a <= 12 ? " · Kid" : a < 18 ? " · Teen" : "");
+}
+function applyPerson() {
+  root.classList.toggle("kid", !!kidAge());
+  askUI();
+}
+function startPeople() {
+  const list = people();
+  ME.p = personById(lsGet("who")) || list.find(x => x.main) || null;
+  if (ME.p && !ME.p.main) Store.load(nsOf(ME.p));
+  ME.picking = list.length > 1;
+  applyPerson();
+}
+// Switch to a person: their own notes, progress and settings load in place of the last person's.
+function setPerson(id) {
+  const x = personById(id); if (!x) return;
+  const switching = !ME.p || ME.p.id !== x.id;
+  ME.p = x; ME.picking = false; ME.chosen = true; lsSet("who", x.id);
+  if (switching) {
+    if ($("#layer").firstChild) closeSheet(true);
+    if (Player.on) Player.stop();
+    Store.load(nsOf(x)); if (Store.confirmed) Store.upload();
+    MEM = null; R.plan = null;
+    Object.assign(UI, { lvl: kidAge() ? 1 : 0, topic: "", sq: "", nq: "", hlc: 0, jtab: "a" }); saveUI();
+  }
+  applyPerson();
+  // the page that was open may be someone else's, so each person starts at their own home
+  go("#home");
+}
+// The profile list changed on another device.
+function peopleChanged() {
+  const list = people();
+  if (ME.p && !personById(ME.p.id)) {
+    const main = list.find(x => x.main) || null;
+    ME.p = main; Store.load(nsOf(main)); if (Store.confirmed) Store.upload();
+  } else if (ME.p) ME.p = personById(ME.p.id);
+  else ME.p = list.find(x => x.main) || null;
+  if (!ME.chosen && list.length > 1) ME.picking = true;
+  applyPerson();
+  paintCurrent(!ME.picking);
+}
+function vWho() {
+  const list = people(), d = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  return {
+    tab: "", top: `<span class="brand">${MARK}Lighthouse</span>${ME.chosen ? `<button class="tb" data-act="who-close" aria-label="Close">${ico("x")}</button>` : ""}`,
+    body: `<section class="hero" aria-label="Welcome">${HERO}
+      <div class="hero-txt"><div class="d">${esc(d)}</div><h2>Who's reading today?</h2><p>There's a light on for you.</p></div>
+      <svg class="hero-edge" viewBox="0 0 400 22" preserveAspectRatio="none" aria-hidden="true"><path d="M0 14 C 50 4 110 22 190 12 S 330 2 400 12 V22 H0 Z" style="fill:var(--bg)"/></svg></section>
+      <div class="who" role="group" aria-label="Choose who is reading">${list.map(x => `<button class="whob${ME.p && ME.p.id === x.id ? " cur" : ""}" data-act="who-pick" data-id="${esc(x.id)}">${avatar(x, "lg")}<b>${esc(x.name)}</b><span>${esc(ageOf(x) != null && ageOf(x) < 18 ? "Age " + ageOf(x) : " ")}</span></button>`).join("")}
+        <button class="whob add" data-act="who-add"><span class="av lg">${ico("plus")}</span><b>Add someone</b><span>&nbsp;</span></button></div>
+      <p style="text-align:center;margin:18px 0 0"><button class="btn ghost" data-act="who-manage">${ico("users", "sm")}Manage family</button></p>`
+  };
+}
+const PF = { sex: "", color: 0 };
+function sheetPerson(id, first) {
+  const x = id ? personById(id) : null, a = x ? ageOf(x) : null;
+  Object.assign(PF, { sex: x ? x.sex || "" : "", color: x ? x.color || 0 : people().length % AV.length });
+  openSheet({
+    title: x ? "Edit " + x.name : first ? "Let's start with you" : "Add someone",
+    body: `${first ? `<p class="small muted" style="margin:0 0 16px">Everything you've saved so far stays with you. Next you can add your family, and each person gets their own notes, highlights and progress.</p>` : ""}
+      <div class="field"><label for="pf-name">Name</label><input type="text" id="pf-name" value="${esc(x ? x.name : "")}" maxlength="24" autocomplete="off" autofocus></div>
+      <div class="field"><label for="pf-age">Age <span class="faint" style="font-weight:500">${first ? "Optional" : ""}</span></label><input type="text" id="pf-age" inputmode="numeric" pattern="[0-9]*" maxlength="3" value="${a == null ? "" : a}" style="max-width:120px"><div class="tiny muted" id="pf-hint" style="margin-top:6px;min-height:18px"></div></div>
+      <div class="field" id="pf-sexf"><span class="lab">Boy or girl</span><div class="seg" role="group" aria-label="Boy or girl" style="max-width:260px"><button data-act="pf-sex" data-v="b" aria-pressed="${PF.sex === "b"}">Boy</button><button data-act="pf-sex" data-v="g" aria-pressed="${PF.sex === "g"}">Girl</button></div></div>
+      <div class="field"><span class="lab">Color</span><div class="swatch" role="group" aria-label="Color">${AV.map((c, i) => `<button data-act="pf-color" data-i="${i}" aria-pressed="${PF.color === i}" aria-label="Color ${i + 1}" style="background:${c}"></button>`).join("")}</div></div>
+      <label class="toggle ask-only" id="pf-askf"><span><b>Can use Ask Claude</b><br><span class="tiny muted">Answers are written for their age.</span></span><input type="checkbox" id="pf-ask"${x && x.ask === false ? "" : " checked"}></label>`,
+    foot: `${x && !x.main ? `<button class="btn ghost" data-act="pf-del" data-id="${esc(x.id)}" style="margin-right:auto;color:#b3263a">${ico("trash", "sm")}Remove</button>` : ""}<button class="btn sec" data-act="sheet-close">Cancel</button><button class="btn" data-act="pf-save" data-id="${x ? esc(x.id) : ""}">${x ? "Save" : first ? "Continue" : "Add"}</button>`
+  });
+  const ai = $("#pf-age"), fit = () => {
+    const v = ai.value.trim(), n = /^\d+$/.test(v) ? +v : null;
+    $("#pf-sexf").hidden = n == null || n >= 18;
+    $("#pf-askf").hidden = n == null || n > 12;
+    $("#pf-hint").textContent = n == null ? (v ? "Type the age as a number." : "") : n <= 12 ? "Gets the kids' home: Bible stories, simple studies and read aloud." : n < 18 ? "Gets the full app, with Ask Claude answers for a teenager." : "";
+  };
+  ai.addEventListener("input", fit); fit();
+}
+function savePerson(id) {
+  const name = $("#pf-name").value.trim().replace(/\s+/g, " ").slice(0, 24);
+  if (!name) { toast("Type a name first"); $("#pf-name").focus(); return; }
+  const av = $("#pf-age").value.trim();
+  if (av && !/^\d+$/.test(av)) { toast("Type the age as a number"); $("#pf-age").focus(); return; }
+  const age = av ? Math.max(1, Math.min(120, +av)) : null;
+  const pr = Store.get("profiles"), vals = { name, age, ageYr: new Date().getFullYear(), sex: age != null && age < 18 ? PF.sex : "", color: PF.color, ask: $("#pf-ask").checked };
+  let x = id ? personById(id) : null;
+  const isNew = !x;
+  if (x) Object.assign(x, vals);
+  else {
+    x = Object.assign({ id: rid(), created: Date.now() }, vals);
+    if (!pr.list.length) x.main = true;
+    // a new child starts with larger text and simple answers
+    else if (age != null && age <= 12) lsSet(nsOf(x) + "prefs", withDef("prefs", { fs: age < 9 ? 22 : 20, askLv: 1 }));
+    pr.list.push(x);
+  }
+  Store.save("profiles");
+  closeSheet(true);
+  if (x.main && (!ME.p || ME.p.id === x.id)) { ME.p = x; ME.chosen = true; lsSet("who", x.id); }
+  else if (ME.p && ME.p.id === x.id) ME.p = x;
+  applyPerson();
+  paintCurrent(true);
+  toast(isNew ? (x.main ? "Welcome, " + firstName(x) + ". Now add your family." : firstName(x) + " was added") : "Saved");
+}
+async function removePerson(id) {
+  const x = personById(id); if (!x || x.main) return;
+  if (!(await confirmBox("Remove " + x.name + "?", firstName(x) + "'s notes, highlights, progress, prayers and memory verses will be erased here and from your Claude account. Studies made with Claude stay.", "Remove", true))) return;
+  const ns = nsOf(x), pr = Store.get("profiles");
+  pr.list = pr.list.filter(y => y.id !== id); Store.save("profiles");
+  const ids = new Set(lsKeys().filter(k => k.indexOf(ns) === 0)); for (const k of Store.have) if (k.indexOf(ns) === 0) ids.add(k);
+  for (const k of ids) Store.drop(k);
+  if (ME.p && ME.p.id === id) { ME.chosen = true; setPerson(pr.list.find(y => y.main).id); }
+  else paintCurrent(true);
+  toast(firstName(x) + " was removed");
 }
 
 // ================= Bible text =================
@@ -288,12 +452,14 @@ const scrollMem = {};
 function route() { paintCurrent(false); }
 function viewFor(h) {
   let m;
-  if (h === "home") return vHome();
+  if (h === "home") return kidAge() ? vKidHome() : vHome();
   if (h === "bible") return vReader();
   if ((m = h.match(/^read-([0-9a-z]{3})-(\d+)(?:-(\d+))?$/)) && BOOK_INDEX[m[1].toUpperCase()] != null) return vReader(BOOK_INDEX[m[1].toUpperCase()], +m[2], m[3] ? +m[3] : 0);
   if (h === "studies") return vStudies();
   if (h === "studies-new") return vBuilder();
   if ((m = h.match(/^studies-l([1-4])$/))) { UI.lvl = +m[1]; saveUI(); return vStudies(); }
+  if (h === "stories") return vStories();
+  if ((m = h.match(/^story-(.+)$/))) return vStory(m[1]);
   if ((m = h.match(/^study-(.+)-s(\d+)$/))) return vSession(m[1], +m[2] - 1);
   if ((m = h.match(/^study-(.+)$/))) return vStudy(m[1]);
   if (h === "plans") return vPlans();
@@ -301,15 +467,16 @@ function viewFor(h) {
   if (h === "me") return vMe();
   if ((m = h.match(/^me-(\w+)$/))) return vMeSub(m[1]);
   if (h === "search") return vSearch();
-  return vHome();
+  return kidAge() ? vKidHome() : vHome();
 }
 function paintCurrent(keep) {
   const h = (location.hash || "#home").slice(1) || "home";
   if (!keep && curHash) scrollMem[curHash] = window.scrollY;
   const y = window.scrollY;
   if (!keep) clearSel();
-  const v = viewFor(h);
+  const v = ME.picking ? vWho() : viewFor(h);
   curView = v;
+  document.body.classList.toggle("picking", ME.picking);
   $("#top").innerHTML = `<div class="topin">${v.top || ""}</div>`;
   $("#view").innerHTML = v.body || "";
   const tab = v.tab || "home";
@@ -456,11 +623,21 @@ const LV_ART = {
   4: `<defs><linearGradient id="lv4s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#131840"/><stop offset=".65" stop-color="#2a2f70"/></linearGradient><radialGradient id="lv4g"><stop offset="0" stop-color="#ffe7a3" stop-opacity=".5"/><stop offset="1" stop-color="#ffe7a3" stop-opacity="0"/></radialGradient></defs><rect width="56" height="56" rx="16" fill="url(#lv4s)"/><g fill="#fff"><circle cx="8" cy="10" r=".8" opacity=".9"/><circle cx="20" cy="6" r=".55" opacity=".7"/><circle cx="27" cy="14" r=".7" opacity=".8"/><circle cx="48" cy="7" r=".6" opacity=".8"/><circle cx="13" cy="22" r=".5" opacity=".6"/><circle cx="52" cy="21" r=".55" opacity=".7"/><circle cx="4" cy="27" r=".45" opacity=".5"/><circle cx="22" cy="26" r=".4" opacity=".5"/><circle cx="31" cy="5" r=".4" opacity=".6"/><path d="M14 9.2 Q14.4 11.2 16.4 11.6 Q14.4 12 14 14 Q13.6 12 11.6 11.6 Q13.6 11.2 14 9.2 Z" opacity=".85"/></g><circle cx="38" cy="19" r="11" fill="url(#lv4g)"/><path d="M38 12.6 Q38.7 18.3 44.4 19 Q38.7 19.7 38 25.4 Q37.3 19.7 31.6 19 Q37.3 18.3 38 12.6 Z" fill="#ffe7a3"/><circle cx="38" cy="19" r="1.4" fill="#fff"/><path d="M0 34.8 C 10 33.4 20 35.2 30 34.2 C 40 33.2 48 33.4 56 34.4 V56 H0Z" fill="#272c6c"/><path d="M35.2 37 h5.6 M36 39.6 h4 M36.8 42 h2.4" stroke="#ffe7a3" stroke-opacity=".55" stroke-width="1" stroke-linecap="round"/><path d="M0 44.4 C 8 41 16 41.2 24 43.6 C 32 46 40 45.4 48 42.6 C 51 41.6 54 41.6 56 42.2 V56 H0Z" fill="#1d2160"/><path d="M3 43.2 C 8.4 41.2 13.6 41.4 18.6 42.8 M43 43.6 c3.4 -1.2 7 -1.6 10.4 -1.2" stroke="#9ea3ff" stroke-opacity=".5" stroke-width="1.3" fill="none" stroke-linecap="round"/><path d="M0 51 C 12 48.6 24 51.4 36 50.2 C 44 49.4 50 49.6 56 50.4 V56 H0Z" fill="#171a52"/>`
 };
 const lvArt = (n, cls) => `<svg class="lvart${cls ? " " + cls : ""}" viewBox="0 0 56 56" aria-hidden="true">${LV_ART[n]}</svg>`;
-function votdRef() { const d = new Date(); const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 864e5); return VOTD[(doy + d.getFullYear() * 7) % VOTD.length]; }
+function votdRef(list) { list = list || VOTD; const d = new Date(); const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 864e5); return list[(doy + d.getFullYear() * 7) % list.length]; }
+const greeting = () => { const hr = new Date().getHours(); return hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening"; };
+// The avatar in the top bar switches who is reading.
+const whoBtn = () => ME.p ? `<button class="tb who-tb" data-act="who-open" aria-label="${esc(ME.p.name)} is reading. Switch person">${avatar(ME.p, "sm")}</button>` : "";
+function weekHTML(note) {
+  const days = new Set(Store.get("prog").days), wk = [];
+  for (let i = 6; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); wk.push({ k: dayKey(d), l: d.toLocaleDateString(undefined, { weekday: "narrow" }), t: i === 0 }); }
+  const active = wk.filter(x => days.has(x.k)).length;
+  return `<div class="h-sec"><span>This week</span><span class="faint">${plural(active, "day")} in the Word</span></div>
+  <div class="card"><div class="week">${wk.map(x => `<span><i class="${days.has(x.k) ? "on" : ""}${x.t ? " today" : ""}">${days.has(x.k) ? ico("check", "xs") : ""}</i>${esc(x.l)}</span>`).join("")}</div>
+    <p class="small muted" style="margin:12px 2px 0">${note}</p></div>`;
+}
 function vHome() {
   const p = Store.get("prefs"), pr = Store.get("prog");
-  const hr = new Date().getHours();
-  const greet = hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
+  const greet = greeting();
   const dstr = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
   const st = streak(), vr = votdRef();
   const last = p.last || { b: 42, c: 1 };
@@ -478,9 +655,6 @@ function vHome() {
     const nxt = sd.sessions.findIndex((x, i) => !s.done.includes(i));
     cards += `<a class="card mini" href="#study-${esc(recent)}-s${nxt + 1}"><span class="ic">${ico("layers")}</span><span class="grow"><span class="t1">${esc(sd.title)}</span><br><span class="t2">Session ${nxt + 1} of ${sd.sessions.length}: ${esc(sd.sessions[nxt].t)}</span></span>${ico("right", "sm")}</a>`;
   }
-  const days = new Set(pr.days), wk = [];
-  for (let i = 6; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); wk.push({ k: dayKey(d), l: d.toLocaleDateString(undefined, { weekday: "narrow" }), t: i === 0 }); }
-  const active = wk.filter(x => days.has(x.k)).length;
   const body = `
   <section class="hero" aria-label="Welcome">${HERO}
     <div class="hero-txt"><div class="d">${esc(dstr)}</div><h2>${greet}</h2><p>Come to the light.<br>You're safe here.</p><a href="#read-jhn-8-12">John 8:12</a></div>
@@ -499,9 +673,7 @@ function vHome() {
   </section>
   <div class="h-sec">Pick up where you left off</div>
   <div class="list">${cards}</div>
-  <div class="h-sec"><span>This week</span><span class="faint">${plural(active, "day")} in the Word</span></div>
-  <div class="card"><div class="week">${wk.map(x => `<span><i class="${days.has(x.k) ? "on" : ""}${x.t ? " today" : ""}">${days.has(x.k) ? ico("check", "xs") : ""}</i>${esc(x.l)}</span>`).join("")}</div>
-    <p class="small muted" style="margin:12px 2px 0">Read a chapter, finish a study session or complete a plan day to fill in a day.</p></div>
+  ${weekHTML("Read a chapter, finish a study session or complete a plan day to fill in a day.")}
   <div class="h-sec"><span>From the shore to the deep</span><a href="#studies">All studies</a></div>
   <div class="levels">${LEVELS.map(l => `<a class="lvcard lv${l.n}" href="#studies-l${l.n}">${lvArt(l.n)}<span class="lvtag">${meter(l.n)}Level ${l.n}</span><b>${l.name}</b><span>${esc(l.who)}</span></a>`).join("")}</div>
   <div class="h-sec">Tools</div>
@@ -514,11 +686,101 @@ function vHome() {
   </div>`;
   return {
     tab: "home", restore: true,
-    top: `<span class="brand">${MARK}Lighthouse</span><a class="tb" href="#search" aria-label="Search">${ico("search")}</a><a class="tb" href="#me-prefs" aria-label="Preferences">${ico("sliders")}</a>`,
+    top: `<span class="brand">${MARK}Lighthouse</span><a class="tb" href="#search" aria-label="Search">${ico("search")}</a><a class="tb" href="#me-prefs" aria-label="Preferences">${ico("sliders")}</a>${whoBtn()}`,
     body,
     mount() {
       refText(p.tr, vr).then(r => { const el = $("#votd-t"); if (el) el.textContent = r.text; })
         .catch(() => { const el = $("#votd-t"); if (el) el.textContent = "Couldn't load the verse. Check your connection."; });
+    }
+  };
+}
+
+// ================= views: kids =================
+// Kids 12 and under get their own home: the story path, a short verse to hear and simple studies.
+const storyById = id => STORIES.find(x => x.id === id);
+const storiesDone = () => { const sto = Store.get("prog").sto || {}; return STORIES.filter(x => sto[x.id]).length; };
+function storyCard(x, i, big) {
+  const done = (Store.get("prog").sto || {})[x.id];
+  return `<a class="card story${big ? " next" : ""}${done ? " done" : ""}" href="#story-${x.id}"><span class="snum" aria-hidden="true">${done ? ico("check", "sm") : i + 1}</span>
+    <span class="grow">${big ? `<span class="lvtag lv1">Story ${i + 1} of ${STORIES.length}</span>` : ""}<b>${esc(x.t)}</b>${big ? `<span class="tease">${esc(x.tease)}</span>` : `<span class="small muted">${esc(formatRef(x.ref))}</span>`}</span>${big ? "" : ico("right", "sm")}</a>`;
+}
+function vKidHome() {
+  const p = Store.get("prefs"), sto = Store.get("prog").sto || {};
+  const vr = votdRef(KID_VOTD), st = streak(), n = storiesDone();
+  const ni = STORIES.findIndex(x => !sto[x.id]);
+  const kids = (STUDIES || []).filter(s => s.level === 1);
+  const pg = id => (Store.get("prog").st[id] || { done: [] }).done.length;
+  const body = `
+  <section class="hero" aria-label="Welcome">${HERO}
+    <div class="hero-txt"><div class="d">${esc(new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }))}</div><h2>Hi, ${esc(firstName(ME.p))}!</h2><p>Jesus is the light<br>of the world.</p><a href="#read-jhn-8-12">John 8:12</a></div>
+    <svg class="hero-edge" viewBox="0 0 400 22" preserveAspectRatio="none" aria-hidden="true"><path d="M0 14 C 50 4 110 22 190 12 S 330 2 400 12 V22 H0 Z" style="fill:var(--bg)"/></svg>
+  </section>
+  <section class="card votd kidv" aria-label="Today's verse">
+    <div class="row"><span class="lbl grow">${ico("lantern", "sm")}Today's verse</span>${st ? `<span class="streak">${ico("flame", "sm")}${st}-day streak</span>` : ""}</div>
+    <blockquote id="votd-t"><span class="skel" style="display:block;width:92%;height:.9em;margin:.3em 0"></span><span class="skel" style="display:block;width:70%;height:.9em"></span></blockquote>
+    <cite>${esc(formatRef(vr))}</cite>
+    <div class="acts">
+      <button class="btn listen-only" data-act="say-ref" data-ref="${vr}">${ico("headphones", "sm")}Listen</button>
+      <button class="btn sec" data-act="memorize" data-ref="${vr}">${ico("anchor", "sm")}Learn it by heart</button>
+      <button class="ibtn" data-act="img-ref" data-ref="${vr}" aria-label="Make a picture">${ico("image")}</button>
+    </div>
+  </section>
+  <div class="h-sec"><span>Your Bible story path</span><a href="#stories">All stories</a></div>
+  ${ni >= 0 ? storyCard(STORIES[ni], ni, true) : `<div class="card story next done"><span class="snum">${ico("check", "sm")}</span><span class="grow"><b>You read every story!</b><span class="tease">What an adventure. You can read them again any time, or try a study below.</span></span></div>`}
+  <div class="trail" role="img" aria-label="${n} of ${STORIES.length} stories read">${STORIES.map((x, i) => `<i class="${sto[x.id] ? "on" : ""}${i === ni ? " now" : ""}"></i>`).join("")}</div>
+  <p class="small muted" style="margin:6px 4px 0">${n ? plural(n, "story", "stories") + " read. Keep going!" : "Read the stories in order, from the very beginning to Jesus and beyond."}</p>
+  ${weekHTML("Read a story, finish a study or practice a verse to fill in a day.")}
+  ${kids.length ? `<div class="h-sec"><span>Studies for you</span><a href="#studies-l1">See all</a></div>
+  <div class="list">${kids.map(s => `<a class="card scard lv1" href="#study-${esc(s.id)}"><div class="srow">${lvArt(1)}<div class="grow"><h3 class="h-lg">${esc(s.title)}</h3><p>${esc(s.summary)}</p><div class="meta"><span>${plural(s.sessions.length, "session")}</span>${pg(s.id) ? `<span class="tag gold">${pg(s.id) === s.sessions.length ? "Completed" : pg(s.id) + " of " + s.sessions.length + " done"}</span>` : ""}</div></div></div></a>`).join("")}</div>` : ""}
+  <div class="h-sec">More to do</div>
+  <div class="tiles">
+    <a class="tile" href="#me-journal">${ico("lantern")}<b>My prayers</b><span>Things to talk to God about</span></a>
+    <a class="tile" href="#me-memory">${ico("anchor")}<b>Memory verses</b><span>Learn God's words by heart</span></a>
+    <a class="tile" href="#bible">${ico("book")}<b>Read the Bible</b><span>Any book, any chapter</span></a>
+    <a class="tile ask-only" href="#home" data-act="kid-ask" data-ref="${vr}">${ico("sparkle")}<b>Ask a question</b><span>About today's verse</span></a>
+  </div>`;
+  return {
+    tab: "home", restore: true,
+    top: `<span class="brand">${MARK}Lighthouse</span><a class="tb" href="#me-prefs" aria-label="Preferences">${ico("sliders")}</a>${whoBtn()}`,
+    body,
+    mount() {
+      refText(p.tr, vr).then(r => { const el = $("#votd-t"); if (el) el.textContent = r.text; })
+        .catch(() => { const el = $("#votd-t"); if (el) el.textContent = "Couldn't load the verse. Check your connection."; });
+    }
+  };
+}
+function vStories() {
+  const ot = STORIES.filter(x => BOOK_INDEX[x.ref.split(" ")[0]] < 39), n = storiesDone();
+  const list = arr => `<div class="list">${arr.map(x => storyCard(x, STORIES.indexOf(x))).join("")}</div>`;
+  return {
+    tab: "home", restore: true, top: `${backBtn("#home", "Back to home")}<h1>Bible stories</h1>`,
+    body: `<p class="muted" style="margin:2px 2px 12px">The big story of the Bible, one story at a time. Read or listen, wonder about it, then pray. ${n ? plural(n, "story", "stories") + " read so far." : ""}</p>
+      <div class="bar"><i style="width:${Math.round(n / STORIES.length * 100)}%"></i></div>
+      <div class="h-sec">God's people</div>${list(ot)}
+      <div class="h-sec">Jesus and his church</div>${list(STORIES.filter(x => !ot.includes(x)))}`
+  };
+}
+function vStory(id) {
+  const x = storyById(id), i = STORIES.indexOf(x);
+  if (!x) return { tab: "home", top: `${backBtn("#stories")}<h1>Story</h1>`, body: `<div class="empty"><p>That story wasn't found.</p><a class="btn" href="#stories">All stories</a></div>` };
+  const p = Store.get("prefs"), done = (Store.get("prog").sto || {})[id], nx = STORIES[i + 1];
+  const blk = (ic, title, inner) => `<section class="blk"><h3>${ico(ic)}${title}</h3>${inner}</section>`;
+  return {
+    tab: "home",
+    top: `${backBtn("#stories", "Back to stories")}<h1>Story ${i + 1} of ${STORIES.length}</h1><button class="tb listen-only" data-act="say-ref" data-ref="${esc(x.ref)}" aria-label="Listen to the story">${ico("headphones")}</button>`,
+    body: `<span class="lvtag lv1">${meter(1)}Bible story</span>
+      <h2 class="h-xl">${esc(x.t)}</h2>
+      <p class="kid-tease">${esc(x.tease)}</p>
+      <div class="row wrap" style="gap:8px"><a class="tag gold" href="${hashForRef(x.ref)}">${esc(formatRef(x.ref))}</a><button class="btn listen-only" data-act="say-ref" data-ref="${esc(x.ref)}">${ico("headphones", "sm")}Listen to the story</button></div>
+      ${blk("book", "Read", `<div class="passage" id="psg"><div class="text${p.font === "sans" ? " sans" : ""}" style="--fs:${Math.max(19, p.fs)}px;--lh:${Math.max(1.7, p.lh)}"><span class="skel" style="display:block;margin:.4em 0"></span><span class="skel" style="display:block;width:80%"></span></div></div>`)}
+      ${blk("bulb", "Wonder", `<p class="kids">${esc(x.q)}</p>`)}
+      ${blk("heart", "Pray", `<p class="note-box">${esc(x.pray)}</p>`)}
+      ${done ? `<div class="cheer card">${ico("check", "lg")}<div><b>You read this story!</b><br><span class="small muted">${esc(fmtDate(done))}</span></div></div>` : ""}
+      <div class="donebar">${done ? "" : `<button class="btn gilt" data-act="story-done" data-id="${esc(id)}">${ico("check", "sm")}I read it!</button>`}
+        ${nx ? `<a class="btn${done ? "" : " sec"}" href="#story-${nx.id}">Next story${ico("right", "sm")}</a>` : `<a class="btn sec" href="#stories">All stories</a>`}</div>`,
+    mount() {
+      passageHTML(p.tr, x.ref).then(h => { const el = $("#psg"); if (el) el.firstElementChild.innerHTML = h; })
+        .catch(() => { const el = $("#psg"); if (el) el.innerHTML = '<p class="muted">Couldn\'t load the story. Check your connection.</p>'; });
     }
   };
 }
@@ -805,7 +1067,7 @@ const genPct = () => Math.round(5 + 90 * Math.min(GEN.k, GEN.req.n) / GEN.req.n)
 function genStatusUI() { const s = $("#genstat"), b = $("#genbar"); if (s) s.textContent = genStatusText(); if (b) b.style.width = genPct() + "%"; }
 function vBuilder() {
   const top = `${backBtn("#studies", "Back to studies")}<h1>New study</h1>`;
-  if (!CAP.sample) {
+  if (!canAsk()) {
     if (window.claude && !CAP.sampleKnown) return { tab: "studies", top, body: `<div class="card"><span class="skel" style="display:block;width:70%"></span><br><span class="skel" style="display:block"></span></div>` };
     return { tab: "studies", top, body: `<div class="empty">${ico("sparkle")}<p>The study builder uses Claude. Open Lighthouse inside Claude, signed in, to create studies.</p><a class="btn" href="#studies">Back to studies</a></div>` };
   }
@@ -848,7 +1110,7 @@ function buildPrompt(req) {
 Write a study of ${subject}
 Number of sessions: exactly ${req.n}.
 ${GEN_GUIDE[req.lvl]}
-${req.notes ? "Notes from the reader: " + req.notes + "\n" : ""}
+${req.notes ? "Notes from the reader: " + req.notes + "\n" : ""}${req.kid ? "This study is for a child about " + req.kid + " years old. Keep every part simple, warm and suitable for that age.\n" : ""}
 Content rules:
 - Original, clear, warm writing. Never use em dashes or en dashes; use commas, colons or parentheses.
 - Accuracy first: include only historical, cultural and original-language facts you are confident are correct. Leave out anything uncertain rather than guess.
@@ -906,6 +1168,7 @@ async function askJSON(prompt, opts) {
 async function generateStudy() {
   if (GEN.busy || !CAP.sample) return;
   const req = { mode: BLD.mode, lvl: BLD.lvl, n: BLD.n, notes: BLD.notes.trim().slice(0, 500) };
+  if (kidAge()) req.kid = kidAge();
   if (req.mode === "p") {
     const rs = refSummary(BLD.ref);
     if (!rs) { GEN.err = "Type a passage or book first, like Ephesians or Mark 1-4."; paintCurrent(true); return; }
@@ -931,7 +1194,7 @@ async function generateStudy() {
     return;
   }
   const code = err.code;
-  if (["not_granted", "sampling_disabled", "not_declared", "capability_disabled", "capability_removed"].includes(code)) { CAP.sample = null; root.classList.remove("can-ask"); }
+  if (["not_granted", "sampling_disabled", "not_declared", "capability_disabled", "capability_removed"].includes(code)) { CAP.sample = null; askUI(); }
   GEN.err = code === "cancelled" ? "" : code === "rate_limited" ? "Claude is busy right now, or you've reached a usage limit. Try again in a little while."
     : code === "invalid_json" || code === "shape" ? "Claude's reply didn't come back in a usable form. Try again."
     : code === "refused" ? "Claude couldn't write that study. Try different wording or another topic."
@@ -1002,7 +1265,7 @@ function vMe() {
   const due = m.items.filter(x => x.due <= dayKey()).length;
   const row = (href, ic, label, ct) => `<a href="${href}">${ico(ic)}<span>${label}</span><span class="ct">${ct}${ico("right", "sm")}</span></a>`;
   return {
-    tab: "me", restore: true, top: `<h1>My Bible</h1>`,
+    tab: "me", restore: true, top: `<h1>${ME.p ? esc(firstName(ME.p)) + "'s Bible" : "My Bible"}</h1>${whoBtn()}`,
     body: `<div class="card"><div class="stats">
         <div><b>${streak()}</b><span>Day streak</span></div><div><b>${Object.keys(pr.rd).length}</b><span>Chapters read</span></div>
         <div><b>${sess}</b><span>Sessions done</span></div><div><b>${pr.days.length}</b><span>Days active</span></div></div></div>
@@ -1020,6 +1283,7 @@ function vMe() {
       </nav>
       <div class="h-sec">App</div>
       <nav class="menu">
+        ${row("#me-family", "users", "Family", people().length ? plural(people().length, "person", "people") : "Set up")}
         ${row("#me-prefs", "sliders", "Reading preferences", Store.get("prefs").tr)}
         ${row("#me-about", "info", "About and translations", "")}
       </nav>
@@ -1083,6 +1347,18 @@ function vMeSub(kind) {
       mount: fillTexts
     };
   }
+  if (kind === "family") {
+    const list = people();
+    return {
+      tab: "me", top: top("Family"),
+      body: list.length ? `<p class="muted" style="margin:2px 2px 14px">Each person has their own notes, highlights, progress, prayers and memory verses. Lighthouse asks who's reading each time it opens. Kids 12 and under get a home made for them, with Bible stories and read aloud.</p>
+        <div class="list">${list.map(x => `<div class="card person"><div class="row">${avatar(x)}<span class="grow"><b>${esc(x.name)}</b>${ME.p && ME.p.id === x.id ? ` <span class="tag gold">Reading now</span>` : ""}<br><span class="small muted">${esc(personLine(x))}</span></span>
+          ${ME.p && ME.p.id === x.id ? "" : `<button class="btn sec" data-act="who-pick" data-id="${esc(x.id)}">Switch</button>`}<button class="ibtn" data-act="pf-edit" data-id="${esc(x.id)}" aria-label="Edit ${esc(x.name)}">${ico("note", "sm")}</button></div></div>`).join("")}</div>
+        <button class="btn block" data-act="who-add" style="margin-top:14px">${ico("plus", "sm")}Add someone</button>
+        <p class="small muted" style="margin:16px 4px 0">Studies made with Claude are shared by everyone. Profiles keep each person's things tidy, but they aren't locked: anyone using this device can open any profile.</p>`
+        : `<div class="empty">${ico("users")}<p>Reading with your family? Give each person their own place in Lighthouse: their own notes, highlights and progress. Kids get a home made just for them, with Bible stories they can read or listen to.</p><button class="btn" data-act="who-add">${ico("plus", "sm")}Set up family profiles</button></div>`
+    };
+  }
   if (kind === "prefs") {
     return {
       tab: "me", top: top("Reading preferences"),
@@ -1100,7 +1376,7 @@ function vMeSub(kind) {
     body: `<div class="card"><div class="row" style="gap:14px;align-items:flex-start"><span class="badge-mark">${MARK}</span><div><b class="disp" style="font-size:24px;font-weight:600">Lighthouse</b><p class="small" style="margin:6px 0 4px;font-family:var(--serif)" data-fillref="JHN 8:12"></p><div class="tiny faint">John 8:12</div></div></div><p style="margin:14px 0 0">Jesus is the light in the dark. Whoever you are and whatever you've done, you can come to him and be safe. Lighthouse is a quiet place to read his word, study it at your own depth and grow, for friends and family.</p></div>
       <div class="h-sec">Translations</div><div class="card">${Object.keys(TRS).map(k => `<p style="margin:0 0 10px"><b>${k}: ${TRS[k].name}.</b> ${TRS[k].desc}</p>`).join("")}<p style="margin:0 0 10px"><b>NASB, NASB 1995, NIV and ESV</b> are copyrighted, so Lighthouse opens them in YouVersion or on Bible Gateway. Bringing them inside the app needs a license or API access from their publishers.</p><p class="small muted" style="margin:0">Text sources: the Berean Standard Bible and King James Version from the open scrollmapper Bible databases; the World English Bible from eBible.org's public-domain text.</p></div>
       <div class="h-sec">How the study levels work</div><div class="card">${LEVELS.map(l => `<p style="margin:0 0 10px" class="lv${l.n}"><span class="lvtag">${meter(l.n)}${l.name}</span><br>${esc(l.desc)} <span class="muted">${esc(l.who)}; ${esc(l.time)}.</span></p>`).join("")}</div>
-      <div class="h-sec">Privacy</div><div class="card"><p style="margin:0">Your highlights, notes, journal and progress are private to you. When you're signed in to Claude they sync to your account; otherwise they stay in this browser. Ask Claude answers are generated by AI and can be wrong, so test them against Scripture and trusted teachers.</p></div>`
+      <div class="h-sec">Privacy</div><div class="card"><p style="margin:0">Your highlights, notes, journal and progress are private to you. When you're signed in to Claude they sync to your account; otherwise they stay in this browser. Family profiles share that account or browser, so anyone using it can open any profile. Ask Claude answers are generated by AI and can be wrong, so test them against Scripture and trusted teachers.</p></div>`
   };
 }
 function notesListHTML() {
@@ -1356,8 +1632,10 @@ function sheetImage(text, ref) {
 // ================= ask Claude =================
 const Ask = { turns: [], ctl: null, label: "", passage: "", study: null, lv: 2, busy: false };
 function openAsk(o) {
-  Object.assign(Ask, { turns: [], label: o.label, passage: o.passage, study: o.study || null, lv: o.lv || Store.get("prefs").askLv || 2, busy: false });
-  const sugg = ["Explain this passage", "What was happening when this was written?", "What do the key words mean in the original language?", "How does this connect to the rest of the Bible?", "How can I apply this today?", "Explain it so kids can understand"];
+  if (!canAsk()) return;
+  Object.assign(Ask, { turns: [], label: o.label, passage: o.passage, study: o.study || null, lv: o.lv || Store.get("prefs").askLv || (kidAge() ? 1 : 2), busy: false });
+  const sugg = kidAge() ? ["What does this mean?", "Tell me more about this", "What does this teach me about God?", "How can I live this out today?"]
+    : ["Explain this passage", "What was happening when this was written?", "What do the key words mean in the original language?", "How does this connect to the rest of the Bible?", "How can I apply this today?", "Explain it so kids can understand"];
   if (Ask.study) sugg.unshift("Help me think through this session's questions");
   openSheet({
     title: "Ask about " + o.label, cls: "ask",
@@ -1371,7 +1649,8 @@ function openAsk(o) {
   $("#askq").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ACTS["ask-send"](); } });
 }
 function askRules() {
-  const lv = LEVELS[Ask.lv - 1], tr = Store.get("prefs").tr;
+  const lv = LEVELS[Ask.lv - 1], tr = Store.get("prefs").tr, ka = kidAge(), ta = teenAge();
+  const who = ME.p ? (ME.p.sex === "b" ? " boy" : ME.p.sex === "g" ? " girl" : "") : "";
   let s = `You are a warm, careful Bible study helper inside a Bible reading app. Answer the reader's questions about the passage below.
 Guidelines:
 - Ground your answer in the passage and its context, and cite chapter and verse for specific claims (for example "John 3:17").
@@ -1380,7 +1659,9 @@ Guidelines:
 - Never use em dashes.
 - If a question is not about the Bible or faith, answer briefly and gently return to the passage.
 - Reader depth: ${lv.name}. ${LV_GUIDE[Ask.lv]}
-`;
+${ka ? `- The reader is a child, a ${ka}-year-old${who} named ${firstName(ME.p)}. Write for that age: short sentences, everyday words and examples from a child's life, warm and encouraging, usually 50 to 120 words. Keep everything suitable for a child. If a question touches something frightening or grown-up, answer gently and simply, and suggest talking it over with a parent.
+` : ta ? `- The reader is a teenager, ${ta} years old. Be direct and respectful, and take their questions seriously.
+` : ""}`;
   if (Ask.study) s += `\nThe reader is working through the guided study "${Ask.study.title}", session "${Ask.study.t}". The session's questions are:\n${Ask.study.qs.map(q => "- " + q).join("\n")}\nIf they ask for help with these questions, guide them with hints and observations from the text rather than simply giving answers.\n`;
   return s + `\nPassage (${TRS[tr].name}): ${Ask.label}\n${Ask.passage}`;
 }
@@ -1420,7 +1701,7 @@ async function askSend(q) {
       : code === "session_expired" ? "Please sign in to Claude again, then try once more." : code === "refused" ? "Claude couldn't answer that. Try asking it another way."
       : ["not_granted", "sampling_disabled", "not_declared", "capability_disabled", "capability_removed"].includes(code) ? "Ask Claude isn't available here." : "The connection was interrupted. Try again.";
     ad.innerHTML = (code === "refused" ? "" : keep) + `<p class="tiny" style="color:var(--warn)">${esc(msg)}</p>`;
-    if (["not_granted", "sampling_disabled", "not_declared", "capability_disabled", "capability_removed"].includes(code)) { CAP.sample = null; root.classList.remove("can-ask"); }
+    if (["not_granted", "sampling_disabled", "not_declared", "capability_disabled", "capability_removed"].includes(code)) { CAP.sample = null; askUI(); }
     Ask.turns.pop();
   }
   Ask.busy = false; Ask.ctl = null;
@@ -1520,6 +1801,23 @@ function sayRef(ref) {
 
 // ================= actions =================
 const ACTS = {
+  "who-pick": el => setPerson(el.dataset.id),
+  "who-open": () => { ME.picking = true; paintCurrent(false); },
+  "who-close": () => { ME.picking = false; paintCurrent(false); },
+  "who-manage": () => { ME.picking = false; ME.chosen = true; go("#me-family"); },
+  "who-add": () => sheetPerson(null, !people().length),
+  "pf-edit": el => sheetPerson(el.dataset.id),
+  "pf-sex": el => { PF.sex = PF.sex === el.dataset.v ? "" : el.dataset.v; $$("[data-act=pf-sex]").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === PF.sex)); },
+  "pf-color": el => { PF.color = +el.dataset.i; $$("[data-act=pf-color]").forEach(b => b.setAttribute("aria-pressed", b === el)); },
+  "pf-save": el => savePerson(el.dataset.id),
+  "pf-del": el => removePerson(el.dataset.id),
+  "story-done": el => {
+    const id = el.dataset.id, pr = Store.get("prog"); pr.sto = pr.sto || {};
+    if (!pr.sto[id]) { pr.sto[id] = Date.now(); addDay(pr); Store.save("prog"); }
+    const n = storiesDone(); toast(n === STORIES.length ? "You read every story! Amazing!" : "Well done! " + n + " of " + STORIES.length + " stories");
+    paintCurrent(true);
+  },
+  "kid-ask": el => { const tr = Store.get("prefs").tr; refText(tr, el.dataset.ref).then(r => openAsk({ label: r.label, passage: r.text, lv: 1 })); },
   "sheet-bg": (el, e) => { if (e.target === el) closeSheet(); },
   "sheet-close": () => closeSheet(),
   "sheet-close-nav": () => closeSheet(true),
@@ -1644,12 +1942,12 @@ const ACTS = {
   "sr-more": () => { SR.n += 100; runSearch(); },
   export: () => {
     const md2 = exportMD();
-    if (CAP.downloads) CAP.downloads.save({ filename: "lighthouse-notes.md", data: md2 }).then(() => toast("Exported")).catch(e => { if (!e || e.code !== "declined") copyText(md2); });
+    if (CAP.downloads) CAP.downloads.save({ filename: "lighthouse-notes" + (ME.p ? "-" + firstName(ME.p).toLowerCase().replace(/[^a-z0-9]+/g, "") : "") + ".md", data: md2 }).then(() => toast("Exported")).catch(e => { if (!e || e.code !== "declined") copyText(md2); });
     else copyText(md2);
   },
   "reset-all": async () => {
-    if (!(await confirmBox("Erase everything?", "This removes all highlights, bookmarks, notes, study answers, plan progress, prayers and memory verses. It can't be undone.", "Erase everything", true))) return;
-    for (const k of Object.keys(Store.docs)) { Store.docs[k] = withDef(k, k === "prefs" ? { tr: Store.get("prefs").tr } : null); Store.save(k); }
+    if (!(await confirmBox("Erase everything?", "This removes " + (ME.p && people().length > 1 ? firstName(ME.p) + "'s" : "all") + " highlights, bookmarks, notes, study answers, plan progress, prayers and memory verses. It can't be undone.", "Erase everything", true))) return;
+    for (const k of Object.keys(Store.docs)) { if (isShared(k)) continue; Store.docs[k] = withDef(k, k === "prefs" ? { tr: Store.get("prefs").tr, fs: Store.get("prefs").fs } : null); Store.save(k); }
     toast("All data erased"); go("#home");
   }
 };
@@ -1661,7 +1959,7 @@ function addMemory(r) {
 function exportMD() {
   const marks = Store.get("marks"), notes = Store.get("notes").n, j = Store.get("journal"), m = Store.get("memory");
   const ref = k => { const [b, c, v] = k.split("_").map(Number); return bookName(b, c) + " " + c + ":" + v; };
-  let s = `# Lighthouse: my notes\n\nExported ${new Date().toLocaleDateString()}\n\n## Notes\n\n`;
+  let s = `# Lighthouse: ${ME.p ? firstName(ME.p) + "'s" : "my"} notes\n\nExported ${new Date().toLocaleDateString()}\n\n## Notes\n\n`;
   s += Object.keys(notes).map(k => `- **${notes[k].r || ref(k)}**: ${notes[k].t.replace(/\n/g, " ")}`).join("\n") || "None yet.";
   s += `\n\n## Highlights\n\n` + (Object.keys(marks.hl).map(k => `- ${ref(k)} (${HL[marks.hl[k]].toLowerCase()})`).join("\n") || "None yet.");
   s += `\n\n## Bookmarks\n\n` + (Object.keys(marks.bm).map(k => `- ${ref(k)}`).join("\n") || "None yet.");
@@ -1691,6 +1989,7 @@ document.addEventListener("keydown", e => {
 });
 window.addEventListener("hashchange", route);
 
-Store.init();
+Store.load("");
+startPeople();
 route();
 initCaps();

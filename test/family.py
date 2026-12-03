@@ -1,0 +1,219 @@
+"""Family suite: profiles, the who's-reading picker, each person's own data, the kids' home
+and story path, and profile sync with a mocked window.claude (db, user, sample)."""
+import asyncio, json, sys
+from playwright.async_api import async_playwright
+from common import BASE, OUT, launch, finish
+
+MOCK = r"""
+(() => {
+  const log = (window.__log = []);
+  const store = (window.__db = JSON.parse(sessionStorage.getItem("__db") || "{}"));
+  const keep = () => sessionStorage.setItem("__db", JSON.stringify(store));
+  const listeners = [];
+  const snapFor = () => ({
+    docs: Object.keys(store).filter(p => p.startsWith("data/users/u1/")).map(p => ({ id: p.split("/").pop(), exists: true, data: () => JSON.parse(JSON.stringify(store[p])), metadata: {} })),
+    metadata: { fromCache: false, hasPendingWrites: false }
+  });
+  const fire = () => { const s = snapFor(); listeners.forEach(f => f(s)); };
+  window.__push = (k, data) => { store["data/users/u1/" + k] = data; keep(); fire(); };
+  const db = { collection(path) { return {
+    onSnapshot(next) { listeners.push(next); setTimeout(() => next(snapFor()), 200); return () => {}; },
+    doc(id) { return {
+      set: async d => { log.push(["set", id]); store[path + "/" + id] = d; keep(); setTimeout(fire, 20); },
+      delete: async () => { log.push(["delete", id]); delete store[path + "/" + id]; keep(); setTimeout(fire, 20); } }; } }; } };
+  const user = { id: async () => "u1" };
+  const sample = async (input, opts) => { log.push(["sample", JSON.stringify(input)]); return { text: "God loves you.", truncated: false }; };
+  const caps = { db, user, sample };
+  window.claude = { use: name => new Promise(r => setTimeout(() => r(caps[name] || null), 30)) };
+})();
+"""
+
+def check(cond, msg, errors):
+    print(("ok   " if cond else "FAIL ") + msg)
+    if not cond:
+        errors.append("check failed: " + msg)
+
+async def add_person(page, name, age, sex=None):
+    await page.fill("#pf-name", name)
+    await page.fill("#pf-age", str(age) if age is not None else "")
+    if sex:
+        await page.click(f"[data-act=pf-sex][data-v='{sex}']")
+    await page.click("[data-act=pf-save]")
+    await page.wait_for_timeout(400)
+
+async def main():
+    errors = []
+    async with async_playwright() as p:
+        br = await launch(p)
+
+        # ---- without Claude: an existing reader sets up the family ----
+        ctx = await br.new_context(viewport={"width": 390, "height": 844})
+        page = await ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+        async def go(h, wait=800):
+            await page.evaluate(f"location.hash = '{h}'"); await page.wait_for_timeout(wait)
+        L = lambda k: page.evaluate(f"JSON.parse(localStorage.getItem('lampbible:{k}'))")
+
+        await page.goto(BASE + "#home")
+        await page.evaluate("""localStorage.setItem('lampbible:notes', JSON.stringify({ n: { '42_3_16': { t: 'Old note', ts: 1, r: 'John 3:16' } } }));
+          localStorage.setItem('lampbible:prog', JSON.stringify({ st: {}, pl: {}, rd: { '42_1': 5 }, days: [] }));""")
+        await page.reload(); await page.wait_for_timeout(1200)
+        check(not await page.evaluate("document.body.classList.contains('picking')"), "no picker before profiles exist", errors)
+
+        await go("#me-family")
+        await page.screenshot(path=f"{OUT}/f1-family-empty.png")
+        await page.click("[data-act=who-add]"); await page.wait_for_timeout(400)
+        title = await page.text_content(".sheet .sh-h h2")
+        check("start with you" in title.lower(), f"first profile sheet is for you ({title})", errors)
+        await add_person(page, "Steve", 44)
+        profs = await L("profiles")
+        check(len(profs["list"]) == 1 and profs["list"][0].get("main"), "first person is the main profile", errors)
+        check((await L("notes"))["n"].get("42_3_16", {}).get("t") == "Old note", "existing notes stay with the main profile", errors)
+
+        await page.click("[data-act=who-add]"); await page.wait_for_timeout(400)
+        await page.fill("#pf-age", "7"); await page.wait_for_timeout(100)
+        sex_shown = await page.is_visible("#pf-sexf")
+        check(sex_shown, "boy or girl shows for a child", errors)
+        await page.screenshot(path=f"{OUT}/f2-add-kid.png")
+        await add_person(page, "Sam", 7, "b")
+        await page.click("[data-act=who-add]"); await page.wait_for_timeout(400)
+        await add_person(page, "Ella", 15, "g")
+        await page.click("[data-act=who-add]"); await page.wait_for_timeout(400)
+        await add_person(page, "Ruthie", 4, "g")
+        await page.screenshot(path=f"{OUT}/f3-family.png", full_page=True)
+        profs = await L("profiles")
+        ids = {x["name"]: x["id"] for x in profs["list"]}
+        check(len(ids) == 4, "four people saved", errors)
+        sam = ids["Sam"]
+        check((await L(f"p-{sam}-prefs") or {}).get("fs") == 22, "a young child starts with larger text", errors)
+
+        # ---- reload: the picker asks who's reading ----
+        await page.reload(); await page.wait_for_timeout(1500)
+        check(await page.evaluate("document.body.classList.contains('picking')"), "picker shows on load with 2+ people", errors)
+        check(not await page.is_visible("#tabs"), "tab bar hidden on the picker", errors)
+        check(await page.locator(".whob").count() == 5, "a tile for each person plus Add someone", errors)
+        await page.screenshot(path=f"{OUT}/f4-picker.png")
+        await page.click(f"[data-act=who-pick][data-id='{sam}']"); await page.wait_for_timeout(1300)
+        check(await page.evaluate("document.documentElement.classList.contains('kid')"), "kid mode on for Sam", errors)
+        h2 = await page.text_content(".hero-txt h2")
+        check("Sam" in h2, f"kids' home greets by name ({h2})", errors)
+        check(await page.locator(".story.next").count() == 1, "story path shows the next story", errors)
+        await page.screenshot(path=f"{OUT}/f5-kid-home.png")
+        await page.screenshot(path=f"{OUT}/f5b-kid-home-full.png", full_page=True)
+
+        await page.click(".story.next"); await page.wait_for_timeout(1500)
+        check(await page.evaluate("location.hash") == "#story-creation", "first story opens", errors)
+        check(await page.evaluate("document.querySelectorAll('#psg .v').length") == 31, "story passage shows Genesis 1:1-31", errors)
+        await page.screenshot(path=f"{OUT}/f6-story.png", full_page=True)
+        await page.click("[data-act=story-done]"); await page.wait_for_timeout(500)
+        check("creation" in ((await L(f"p-{sam}-prog")) or {}).get("sto", {}), "story progress saved to Sam", errors)
+        check("creation" not in ((await L("prog")) or {}).get("sto", {}), "Steve's progress untouched", errors)
+        await go("#stories", 700)
+        await page.screenshot(path=f"{OUT}/f7-stories.png")
+
+        # Sam's highlight stays Sam's
+        await go("#read-jhn-1", 1300)
+        await page.click("#v5"); await page.click(".sw .c2"); await page.wait_for_timeout(400)
+        check("42_1_5" in (await L(f"p-{sam}-marks"))["hl"], "Sam's highlight saved to Sam", errors)
+        check("42_1_5" not in ((await L("marks")) or {"hl": {}})["hl"], "Steve doesn't get Sam's highlight", errors)
+        await go("#studies", 900)
+        check(await page.evaluate("document.querySelector('[data-act=lvl][data-n=\"1\"]').getAttribute('aria-pressed')") == "true", "studies start at Simple for a kid", errors)
+
+        # switch back to Steve from the avatar
+        await go("#home", 900)
+        await page.click("[data-act=who-open]"); await page.wait_for_timeout(500)
+        check(await page.is_visible("[data-act=who-close]"), "picker opened by hand can be closed", errors)
+        await page.click(f"[data-act=who-pick][data-id='{ids['Steve']}']"); await page.wait_for_timeout(1200)
+        check(not await page.evaluate("document.documentElement.classList.contains('kid')"), "kid mode off for Steve", errors)
+        h2 = await page.text_content(".hero-txt h2")
+        check(await page.locator(".levels").count() == 1, "Steve gets the grown-up home", errors)
+        await go("#me-notes", 900)
+        check("Old note" in await page.text_content("#nlist"), "Steve still sees his old note", errors)
+
+        # teen gets the regular home
+        await go("#me", 600)
+        await page.click("[data-act=who-open]"); await page.wait_for_timeout(400)
+        await page.click(f"[data-act=who-pick][data-id='{ids['Ella']}']"); await page.wait_for_timeout(1000)
+        check(await page.locator(".levels").count() == 1 and await page.locator(".story.next").count() == 0, "a teen gets the regular home", errors)
+        await page.screenshot(path=f"{OUT}/f8-teen-home.png")
+
+        # remove Ella while she's reading
+        await go("#me-family", 700)
+        await page.click(f"[data-act=pf-edit][data-id='{ids['Ella']}']"); await page.wait_for_timeout(400)
+        await page.click("[data-act=pf-del]"); await page.wait_for_timeout(300)
+        await page.click("[data-act=cf-yes]"); await page.wait_for_timeout(900)
+        keys = await page.evaluate("Object.keys(localStorage)")
+        check(not any(k.startswith(f"lampbible:p-{ids['Ella']}-") for k in keys), "Ella's data removed", errors)
+        check(len((await L("profiles"))["list"]) == 3, "three people left", errors)
+        check(await page.evaluate("JSON.parse(localStorage.getItem('lampbible:who'))") == ids["Steve"], "back to the main profile after removing the reader", errors)
+
+        # dark, desktop and narrow pickers
+        await page.evaluate("document.documentElement.setAttribute('data-theme','dark')")
+        await page.click("[data-act=who-open]"); await page.wait_for_timeout(600)
+        await page.screenshot(path=f"{OUT}/f9-picker-dark.png")
+        await page.click(f"[data-act=who-pick][data-id='{sam}']"); await page.wait_for_timeout(1200)
+        await page.screenshot(path=f"{OUT}/f10-kid-home-dark.png")
+        await page.evaluate("document.documentElement.removeAttribute('data-theme')")
+        await page.set_viewport_size({"width": 1280, "height": 820})
+        await page.click("[data-act=who-open]"); await page.wait_for_timeout(600)
+        await page.screenshot(path=f"{OUT}/f11-picker-desktop.png")
+        await page.click("[data-act=who-close]"); await page.wait_for_timeout(800)
+        await page.screenshot(path=f"{OUT}/f12-kid-desktop.png")
+        await page.set_viewport_size({"width": 360, "height": 740})
+        await page.click("[data-act=who-open]"); await page.wait_for_timeout(600)
+        await page.screenshot(path=f"{OUT}/f13-picker-360.png")
+        check(await page.evaluate("document.documentElement.scrollWidth") <= 360, "picker fits 360px", errors)
+        await page.click("[data-act=who-close]"); await page.wait_for_timeout(800)
+        check(await page.evaluate("document.documentElement.scrollWidth") <= 360, "kids' home fits 360px", errors)
+        await ctx.close()
+
+        # ---- inside Claude: profiles and each person's docs sync ----
+        ctx = await br.new_context(viewport={"width": 390, "height": 844})
+        await ctx.add_init_script(MOCK)
+        page = await ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+        L = lambda k: page.evaluate(f"JSON.parse(localStorage.getItem('lampbible:{k}'))")
+        await page.goto(BASE + "#home"); await page.wait_for_timeout(1200)
+        await page.evaluate("location.hash = '#me-family'"); await page.wait_for_timeout(600)
+        await page.click("[data-act=who-add]"); await page.wait_for_timeout(300)
+        await add_person(page, "Mom", 40)
+        await page.click("[data-act=who-add]"); await page.wait_for_timeout(300)
+        await page.fill("#pf-age", "9"); await page.wait_for_timeout(100)
+        check(await page.is_visible("#pf-askf"), "Ask Claude switch shows for a child", errors)
+        await add_person(page, "Ben", 9, "b")
+        await page.wait_for_timeout(1200)
+        db = await page.evaluate("window.__db")
+        check(len(db.get("data/users/u1/profiles", {}).get("list", [])) == 2, "profiles synced to the account", errors)
+        ben = [x for x in db["data/users/u1/profiles"]["list"] if x["name"] == "Ben"][0]["id"]
+
+        await page.click(f"[data-act=who-pick][data-id='{ben}']"); await page.wait_for_timeout(1500)
+        check(f"data/users/u1/p-{ben}-prefs" in await page.evaluate("Object.keys(window.__db)"), "Ben's starting prefs uploaded when chosen", errors)
+        await page.click("[data-act=kid-ask]"); await page.wait_for_timeout(800)
+        await page.click("[data-act=ask-sug]"); await page.wait_for_timeout(600)
+        prompt = await page.evaluate("window.__log.filter(x => x[0] === 'sample').slice(-1)[0][1]")
+        check("9-year-old boy named Ben" in prompt, "Ask Claude writes for Ben's age", errors)
+        await page.screenshot(path=f"{OUT}/f14-kid-ask.png")
+        await page.keyboard.press("Escape")
+
+        # turn Ask off for Ben
+        await page.evaluate("location.hash = '#me-family'"); await page.wait_for_timeout(600)
+        await page.click(f"[data-act=pf-edit][data-id='{ben}']"); await page.wait_for_timeout(300)
+        await page.uncheck("#pf-ask"); await page.click("[data-act=pf-save]"); await page.wait_for_timeout(500)
+        check(not await page.evaluate("document.documentElement.classList.contains('can-ask')"), "Ask Claude hidden when turned off for Ben", errors)
+
+        # another device: the profile list arrives from the account and the picker shows
+        ctx2 = await br.new_context(viewport={"width": 390, "height": 844})
+        db_now = await page.evaluate("JSON.stringify(window.__db)")
+        await ctx2.add_init_script("sessionStorage.setItem('__db', " + json.dumps(db_now) + ");" + MOCK)
+        p2 = await ctx2.new_page()
+        p2.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+        await p2.goto(BASE + "#home"); await p2.wait_for_timeout(1800)
+        check(await p2.evaluate("document.body.classList.contains('picking')"), "new device asks who's reading once profiles sync", errors)
+        await p2.click(f"[data-act=who-pick][data-id='{ben}']"); await p2.wait_for_timeout(1200)
+        check(await p2.evaluate("JSON.parse(localStorage.getItem('lampbible:p-" + ben + "-prefs')).fs") == 20, "Ben's settings came from the account", errors)
+        await ctx2.close()
+        await ctx.close()
+        await br.close()
+    return finish(errors)
+
+sys.exit(asyncio.run(main()))
