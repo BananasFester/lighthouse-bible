@@ -61,7 +61,7 @@ const withDef = (k, v) => DEF[k] ? Object.assign(clone(DEF[k]), v || {}) : (v ||
 const isShared = k => k === "profiles" || k.indexOf("cs-") === 0;
 const PERSONAL = /^p-[a-z0-9]+-/;
 const Store = {
-  docs: {}, ns: "", out: {}, writing: {}, timers: {}, have: new Set(), col: null, state: "local", confirmed: false,
+  docs: {}, ns: "", out: {}, writing: {}, timers: {}, have: new Set(), gone: new Set(), col: null, state: "local", confirmed: false,
   sid(k) { return isShared(k) ? k : this.ns + k; },
   keyOf(id) {
     if (isShared(id)) return id;
@@ -77,7 +77,7 @@ const Store = {
   save(k) {
     const id = this.sid(k);
     lsSet(id, this.docs[k]);
-    this.out[id] = this.docs[k];
+    this.out[id] = this.docs[k]; this.gone.delete(id);
     if (this.col && this.confirmed) this.schedule(id, 700);
   },
   schedule(id, ms) { clearTimeout(this.timers[id]); this.timers[id] = setTimeout(() => this.flush(id), ms); },
@@ -106,7 +106,7 @@ const Store = {
   },
   // Erase a doc on this device and in the account (used when someone is removed from the family).
   drop(id) {
-    lsDel(id); delete this.out[id]; clearTimeout(this.timers[id]);
+    lsDel(id); delete this.out[id]; clearTimeout(this.timers[id]); this.gone.add(id);
     if (this.col && this.have.has(id)) { const d = this.col.doc(id); if (d && typeof d.delete === "function") Promise.resolve(d.delete()).catch(() => {}); }
   },
   goLocal() { this.col = null; this.state = "local"; if (this.unsub) { try { this.unsub(); } catch (e) {} this.unsub = null; } syncUI(); },
@@ -124,7 +124,7 @@ const Store = {
       this.have = new Set(snap.docs.map(d => d.id));
       for (const d of snap.docs) {
         const id = d.id, data = d.data();
-        if (!data || id in this.out || this.writing[id]) continue;
+        if (!data || id in this.out || this.writing[id] || this.gone.has(id)) continue;
         const k = this.keyOf(id);
         // another person's doc: keep this device's copy current, so switching to them needs no wait
         if (k == null) { if (stable(data) !== stable(lsGet(id))) lsSet(id, data); continue; }
@@ -187,8 +187,9 @@ const firstName = x => String(x && x.name || "").trim().split(/\s+/)[0];
 const avatar = (x, cls) => `<span class="av${cls ? " " + cls : ""}" style="--av:${AV[(x && x.color) || 0] || AV[0]}" aria-hidden="true">${esc((Array.from(String(x && x.name || "?").trim())[0] || "?").toUpperCase())}</span>`;
 function personLine(x) {
   const a = ageOf(x);
+  const m = x.main ? " · Main profile" : "";
   if (a == null) return x.main ? "Main profile" : "";
-  return "Age " + a + (a <= 12 ? " · Kid" : a < 18 ? " · Teen" : "");
+  return "Age " + a + (a <= 12 ? " · Kid" : a < 18 ? " · Teen" : "") + m;
 }
 // Kids get four simple tabs; everyone else gets the full set.
 let TABS0 = "";
@@ -208,7 +209,7 @@ function applyPerson() {
 function startPeople() {
   const list = people();
   ME.p = personById(lsGet("who")) || list.find(x => x.main) || null;
-  if (ME.p && !ME.p.main) Store.load(nsOf(ME.p));
+  if (ME.p && !ME.p.main) { Store.load(nsOf(ME.p)); ME.p = personById(ME.p.id); }
   ME.picking = list.length > 1;
   applyPerson();
 }
@@ -220,7 +221,8 @@ function setPerson(id) {
   if (switching) {
     if ($("#layer").firstChild) closeSheet(true);
     if (Player.on) Player.stop();
-    Store.load(nsOf(x)); if (Store.confirmed) Store.upload();
+    // loading re-reads the profile list, so look the person up again in the new copy
+    Store.load(nsOf(x)); ME.p = personById(x.id) || x; if (Store.confirmed) Store.upload();
     MEM = null; R.plan = null; L = null;
     Object.assign(UI, { lvl: kidAge() ? 1 : 0, topic: "", sq: "", nq: "", hlc: 0, jtab: "a" }); saveUI();
   }
@@ -234,8 +236,10 @@ function peopleChanged() {
   if (ME.p && !personById(ME.p.id)) {
     const main = list.find(x => x.main) || null;
     ME.p = main; Store.load(nsOf(main)); if (Store.confirmed) Store.upload();
-  } else if (ME.p) ME.p = personById(ME.p.id);
-  else ME.p = list.find(x => x.main) || null;
+  } else if (ME.p) {
+    ME.p = personById(ME.p.id);
+    if (nsOf(ME.p) !== Store.ns) { Store.load(nsOf(ME.p)); MEM = null; R.plan = null; }
+  } else ME.p = list.find(x => x.main) || null;
   if (!ME.chosen && list.length > 1) ME.picking = true;
   applyPerson();
   paintCurrent(!ME.picking);
@@ -263,6 +267,7 @@ function sheetPerson(id, first) {
       <div class="field"><label for="pf-age">Age <span class="faint" style="font-weight:500">${first ? "Optional" : ""}</span></label><input type="text" id="pf-age" inputmode="numeric" pattern="[0-9]*" maxlength="3" value="${a == null ? "" : a}" style="max-width:120px"><div class="tiny muted" id="pf-hint" style="margin-top:6px;min-height:18px"></div></div>
       <div class="field" id="pf-sexf"><span class="lab">Boy or girl</span><div class="seg" role="group" aria-label="Boy or girl" style="max-width:260px"><button data-act="pf-sex" data-v="b" aria-pressed="${PF.sex === "b"}">Boy</button><button data-act="pf-sex" data-v="g" aria-pressed="${PF.sex === "g"}">Girl</button></div></div>
       <div class="field"><span class="lab">Color</span><div class="swatch" role="group" aria-label="Color">${AV.map((c, i) => `<button data-act="pf-color" data-i="${i}" aria-pressed="${PF.color === i}" aria-label="Color ${i + 1}" style="background:${c}"></button>`).join("")}</div></div>
+      ${x && !x.main ? `<div class="field" style="border-top:1px solid var(--line);padding-top:14px"><span class="lab">Main profile</span><p class="tiny muted" style="margin:0 0 10px">${esc(firstName(people().find(y => y.main) || {}))} is the main profile now. It can't be removed, so it's best kept for a grown-up. Everyone keeps their own notes and progress.</p><button class="btn sec" data-act="pf-main" data-id="${esc(x.id)}">${ico("home", "sm")}Make ${esc(firstName(x))} the main profile</button></div>` : ""}
       <label class="toggle ask-only" id="pf-askf"><span><b>Can use Ask Claude</b><br><span class="tiny muted">Answers are written for their age.</span></span><input type="checkbox" id="pf-ask"${x && x.ask === false ? "" : " checked"}></label>`,
     foot: `${x && !x.main ? `<button class="btn ghost" data-act="pf-del" data-id="${esc(x.id)}" style="margin-right:auto;color:#b3263a">${ico("trash", "sm")}Remove</button>` : ""}<button class="btn sec" data-act="sheet-close">Cancel</button><button class="btn" data-act="pf-save" data-id="${x ? esc(x.id) : ""}">${x ? "Save" : first ? "Continue" : "Add"}</button>`
   });
@@ -270,7 +275,7 @@ function sheetPerson(id, first) {
     const v = ai.value.trim(), n = /^\d+$/.test(v) ? +v : null;
     $("#pf-sexf").hidden = n == null || n >= 18;
     $("#pf-askf").hidden = n == null || n > 12;
-    $("#pf-hint").textContent = n == null ? (v ? "Type the age as a number." : "") : n <= 12 ? "Gets the kids' home: Bible stories, simple studies and read aloud." : n < 18 ? "Gets the full app, with Ask Claude answers for a teenager." : "";
+    $("#pf-hint").textContent = n == null ? (v ? "Type the age as a number." : "") : first && n < 18 ? "This first profile is for you, the grown-up. You'll add your children next." : n <= 12 ? "Gets the kids' home: Bible stories, simple studies and read aloud." : n < 18 ? "Gets the full app, with Ask Claude answers for a teenager." : "";
   };
   ai.addEventListener("input", fit); fit();
 }
@@ -298,6 +303,30 @@ function savePerson(id) {
   applyPerson();
   paintCurrent(true);
   toast(isNew ? (x.main ? "Welcome, " + firstName(x) + ". Now add your family." : firstName(x) + " was added") : "Saved");
+}
+// Make someone else the main profile. The main profile's docs use the plain keys (prefs, marks...), so the two
+// people's docs trade places: each person keeps their own notes and progress.
+const ownKey = k => (k in DEF && !isShared(k)) || k.indexOf("ans-") === 0;
+async function makeMain(id) {
+  const x = personById(id), m = people().find(y => y.main);
+  if (!x || !m || x.main) return;
+  if (Store.state === "connecting" || Store.state === "slow") { toast("Wait until sync connects, then try again"); return; }
+  if (!(await confirmBox("Make " + x.name + " the main profile?", "The main profile can't be removed. " + firstName(x) + " and " + firstName(m) + " each keep their own notes, highlights and progress, and " + firstName(m) + " can be removed after this.", "Make main"))) return;
+  const nx = nsOf(x), nm = "p-" + m.id + "-";
+  const take = ns => { const o = {}; for (const id of lsKeys()) { const k = ns ? (id.indexOf(ns) === 0 ? id.slice(ns.length) : null) : (PERSONAL.test(id) ? null : id); if (k && ownKey(k)) o[k] = lsGet(id); } return o; };
+  const a = take(""), b = take(nx), next = {};
+  for (const k in a) next[nm + k] = a[k];
+  for (const k in b) next[k] = b[k];
+  for (const id of lsKeys()) if (id.indexOf(nm) === 0 && !(id in next)) lsDel(id);
+  for (const id of [...Object.keys(a), ...Object.keys(b).map(k => nx + k)]) if (!(id in next)) Store.drop(id);
+  for (const id in next) { lsSet(id, next[id]); Store.out[id] = next[id]; Store.gone.delete(id); if (Store.col && Store.confirmed) Store.schedule(id, 200); }
+  // the profile list goes up after the docs, so other devices find them in place
+  delete m.main; x.main = true; Store.save("profiles");
+  if ($("#layer").firstChild) closeSheet(true);
+  ME.p = personById(ME.p.id) || x;
+  Store.load(nsOf(ME.p)); MEM = null; R.plan = null;
+  applyPerson(); paintCurrent(true);
+  toast(firstName(x) + " is the main profile now");
 }
 async function removePerson(id) {
   const x = personById(id); if (!x || x.main) return;
@@ -1507,7 +1536,7 @@ function vMeSub(kind) {
         <div class="list">${list.map(x => { const now = ME.p && ME.p.id === x.id; return `<div class="card person"><div class="row">${avatar(x)}<span class="grow"><b>${esc(x.name)}</b>${now ? ` <span class="tag gold">Reading now</span>` : ""}<br><span class="small muted">${esc(personLine(x))}</span></span></div>
           <div class="pacts">${now ? "" : `<button class="btn" data-act="who-pick" data-id="${esc(x.id)}" aria-label="Switch to ${esc(x.name)}">${ico("users", "sm")}Switch</button>`}<button class="btn sec" data-act="pf-edit" data-id="${esc(x.id)}" aria-label="Edit ${esc(x.name)}">${ico("note", "sm")}Edit</button>${x.main ? "" : `<button class="btn ghost" data-act="pf-del" data-id="${esc(x.id)}" aria-label="Remove ${esc(x.name)}" style="color:#b3263a">${ico("trash", "sm")}Remove</button>`}</div></div>`; }).join("")}</div>
         <button class="btn block" data-act="who-add" style="margin-top:14px">${ico("plus", "sm")}Add someone</button>
-        <p class="small muted" style="margin:16px 4px 0">${esc(firstName(list.find(x => x.main) || list[0]))} is the main profile, which keeps everything saved before profiles were set up, so it can't be removed. Studies made with Claude are shared by everyone. Profiles keep each person's things tidy, but they aren't locked: anyone using this device can open any profile.</p>`
+        <p class="small muted" style="margin:16px 4px 0">${esc(firstName(list.find(x => x.main) || list[0]))} is the main profile, so it can't be removed. To change that, tap Edit on someone else. Studies made with Claude are shared by everyone. Profiles keep each person's things tidy, but they aren't locked: anyone using this device can open any profile.</p>`
         : `<div class="empty">${ico("users")}<p>Reading with your family? Give each person their own place in Lighthouse: their own notes, highlights and progress. Kids get a home made just for them, with Bible stories they can read or listen to.</p><button class="btn" data-act="who-add">${ico("plus", "sm")}Set up family profiles</button></div>`
     };
   }
@@ -1959,6 +1988,7 @@ const ACTS = {
   "who-manage": () => { ME.picking = false; ME.chosen = true; go("#me-family"); },
   "who-add": () => sheetPerson(null, !people().length),
   "pf-edit": el => sheetPerson(el.dataset.id),
+  "pf-main": el => makeMain(el.dataset.id),
   "pf-sex": el => { PF.sex = PF.sex === el.dataset.v ? "" : el.dataset.v; $$("[data-act=pf-sex]").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === PF.sex)); },
   "pf-color": el => { PF.color = +el.dataset.i; $$("[data-act=pf-color]").forEach(b => b.setAttribute("aria-pressed", b === el)); },
   "pf-save": el => savePerson(el.dataset.id),
