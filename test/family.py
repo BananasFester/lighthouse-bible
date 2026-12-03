@@ -347,19 +347,36 @@ async def main():
         prof = {x["name"]: x["id"] for x in json.loads(await page.evaluate("localStorage.getItem('lampbible:profiles')"))["list"]}
         lines = await page.eval_on_selector_all(".person .muted", "els => els.map(e => e.textContent)")
         check(any("Listen" in t for t in lines) and any("Read the Bible" in t for t in lines), f"the family page shows each child's level ({lines})", errors)
-        async def lesson_for(name, shot=None):
+        clips = []
+        page.on("request", lambda r: clips.append(r.url) if "/voice/" in r.url else None)
+        async def lesson_for(name, shot=None, first=None):
             await page.evaluate("location.hash = '#me-family'"); await page.wait_for_timeout(500)
             await page.click(f"[data-act=who-pick][data-id='{prof[name]}']"); await page.wait_for_timeout(1200)
+            if first: await first("home")
             await page.click(".node.cur"); await page.wait_for_timeout(400)
             await page.click("#layer [data-act=learn]"); await page.wait_for_timeout(1500)
             if shot: await page.screenshot(path=f"{OUT}/{shot}")
+            if first: await first("lesson")
             seen = []
             cls = await page.get_attribute(".les", "class")
             await play_lesson(page, None, None, seen)
             await page.click("[data-act=les-done]"); await page.wait_for_timeout(600)
             return cls, seen
-        cls, seen = await lesson_for("Lily", "f25-listen-tell.png")
-        check("lv1" in cls and "Tap the word you hear" in seen and "Say it with me" in seen and "Keep reading" not in seen, f"Lily (6) gets Listen: retelling, hear the word, say the verse ({seen})", errors)
+        async def listen_checks(at):
+            if at == "home":
+                check((await page.text_content(".upnext p.lt") or "").strip() == "God made everything.", "Lily's next story card shows its first short line", errors)
+                await page.screenshot(path=f"{OUT}/f24-listen-home.png")
+                return
+            check((await page.text_content(".tellc")).strip() == "God made everything.", "Lily's story is told in very short sentences", errors)
+            check(await page.locator(".hear[data-act=les-sayt]").is_visible(), "a big Listen button under the story card", errors)
+            check(any("/voice/" in u and u.endswith(".mp3") for u in clips), "the story is read in the recorded voice", errors)
+            check(await page.locator(".speaking").count() == 1, "and its button glows while it plays", errors)
+            await page.wait_for_timeout(3500)
+            check(await page.locator(".speaking").count() == 0, "the glow stops when the line is done", errors)
+            await page.click("[data-act=les-sayt]"); await page.wait_for_timeout(300)
+            check(await page.locator(".hear.speaking").count() == 1, "tapping Listen plays it again", errors)
+        cls, seen = await lesson_for("Lily", "f25-listen-tell.png", listen_checks)
+        check("lv1" in cls and "Tap the word you hear" in seen and "Say it with me" in seen and "Let's pray" in seen.__str__().replace("’", "'") and "Keep reading" not in seen, f"Lily (6) gets Listen: retelling, hear the word, say the verse, pray ({seen})", errors)
         cls, seen = await lesson_for("Ruth", "f26-bible-read.png")
         check("lv3" in cls and "Keep reading" in seen and "Build the verse" in seen and "Say it with me" not in seen, f"Ruth (12) reads the Bible passage and builds the verse ({seen})", errors)
         # a parent moves Lily up to Read along

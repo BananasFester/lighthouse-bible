@@ -1,9 +1,10 @@
 // Service worker for the installed app (GitHub Pages build only, `node build.mjs --pwa`).
 // The page and studies: network first, so updates show up right away, with the cached copy offline.
-// Bible books: cached the first time they are read, then served from the cache.
+// Bible books and the kids' recorded voice lines: cached the first time they are used, then served from the cache.
 // The build fills in the versions, so a new deploy replaces the old caches.
 const SHELL = "lh-shell-@@SHELL@@";
 const BIBLE = "lh-bible-@@BIBLE@@";
+const VOICE = "lh-voice-@@VOICE@@";
 const FONTS = "lh-fonts-1";
 const PRECACHE = ["./", "studies.json", "manifest.webmanifest", "icons/icon-192.png", "icons/apple-touch-icon.png"];
 
@@ -12,7 +13,7 @@ self.addEventListener("install", e => {
 });
 
 self.addEventListener("activate", e => {
-  const keep = [SHELL, BIBLE, FONTS];
+  const keep = [SHELL, BIBLE, VOICE, FONTS];
   e.waitUntil(caches.keys()
     .then(keys => Promise.all(keys.filter(k => k.startsWith("lh-") && !keep.includes(k)).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
@@ -59,5 +60,6 @@ self.addEventListener("fetch", e => {
   const rel = url.pathname.slice(new URL(self.registration.scope).pathname.length);
   if (rel === "version.json") return;
   if (rel.startsWith("bible/")) e.respondWith(cacheFirst(BIBLE, req));
+  else if (rel.startsWith("voice/")) e.respondWith(cacheFirst(VOICE, req));
   else e.respondWith(networkFirst(req));
 });

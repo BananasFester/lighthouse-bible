@@ -14,8 +14,8 @@ const meta = JSON.parse(fs.readFileSync("data/meta.json", "utf8"));
 const coreSrc = fs.readFileSync("src/core.js", "utf8");
 const ctx = { COUNTS: meta.counts };
 vm.createContext(ctx);
-vm.runInContext(coreSrc + "\n;this.parseRef=parseRef;this.formatRef=formatRef;this.VOTD=VOTD;this.PLANS=PLANS;this.buildPlan=buildPlan;this.BOOKS=BOOKS;this.STORIES=STORIES;this.UNITS=UNITS;", ctx);
-const { parseRef, formatRef, VOTD, STORIES, UNITS, PLANS, buildPlan } = ctx;
+vm.runInContext(coreSrc + "\n;this.parseRef=parseRef;this.formatRef=formatRef;this.VOTD=VOTD;this.PLANS=PLANS;this.buildPlan=buildPlan;this.BOOKS=BOOKS;this.STORIES=STORIES;this.UNITS=UNITS;this.shortVerse=shortVerse;this.wordCands=wordCands;this.SAY=SAY;this.voiceKey=voiceKey;", ctx);
+const { parseRef, formatRef, VOTD, STORIES, UNITS, PLANS, buildPlan, shortVerse, wordCands, SAY, voiceKey } = ctx;
 
 const { studies } = await import("./src/studies.mjs?" + Date.now());
 const errors = [];
@@ -61,6 +61,11 @@ for (const s of STORIES) {
   else if (r && !r.some(g => g.b === k[0].b && (k[0].c1 > g.c1 || (k[0].c1 === g.c1 && k[0].v1 >= g.v1)) && (k[0].c2 < g.c2 || (k[0].c2 === g.c2 && k[0].v2 <= g.v2)))) errors.push("key outside passage in story " + s.id);
   if (!Array.isArray(s.tell) || s.tell.length < 3 || s.tell.length > 6 || s.tell.some(t => typeof t !== "string" || !t || t.length > 160)) errors.push("bad tell in story " + s.id);
   else if (/[—–]/.test(s.tell.join(" "))) errors.push("dash in story " + s.id);
+  // the Listen level: very short words for children learning to read
+  const lt = s.lt || {};
+  if (!Array.isArray(lt.tell) || lt.tell.length < 4 || lt.tell.some(t => typeof t !== "string" || !t || t.length > 60) || typeof lt.pray !== "string" || !lt.pray
+    || !Array.isArray(lt.quiz) || lt.quiz.length !== 2 || lt.quiz.some(q => !Array.isArray(q) || q.length !== 4 || q[0].length > 40 || q.slice(1).some(a => typeof a !== "string" || !a || a.length > 22) || new Set(q.slice(1)).size !== 3)) errors.push("bad lt (Listen level) in story " + s.id);
+  else if (/[—–]/.test(JSON.stringify(lt))) errors.push("dash in story " + s.id);
   if (!Array.isArray(s.quiz) || s.quiz.length < 2 || s.quiz.some(q => !Array.isArray(q) || q.length !== 4 || q.some(x => typeof x !== "string" || !x) || new Set(q.slice(1)).size !== 3)) errors.push("bad quiz in story " + s.id);
 }
 const inUnits = UNITS.flatMap(u => u.ids);
@@ -102,9 +107,41 @@ const PWA_HEAD = `<link rel="manifest" href="manifest.webmanifest">
 <meta name="apple-mobile-web-app-title" content="Lighthouse">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <script>if ("serviceWorker" in navigator && window.isSecureContext && !window.claude) addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });</script>`;
+// ---- the recorded voice for the Listen level ----
+// Every line a child at the Listen level hears. scripts/make_voice.py records them into public/voice/<key>.mp3
+// (node build.mjs --voice-lines writes the list), and the page gets the set of keys that have a recording.
+const voiceLines = () => {
+  const lines = new Map(), add = t => { if (t) lines.set(voiceKey(t), t); };
+  [SAY.find, SAY.pray, SAY.say, SAY.no, SAY.verse, ...SAY.ok, ...SAY.win].forEach(add);
+  const books = new Map(), BOOK = Object.fromEntries(ctx.BOOKS.map((b, i) => [i, b[0]]));
+  const verseText = (tr, ref) => parseRef(ref).flatMap(sg => {
+    const k = tr + "/" + BOOK[sg.b];
+    if (!books.has(k)) books.set(k, Object.fromEntries(JSON.parse(fs.readFileSync(`public/bible/${k}.json`, "utf8")).map(ch => [ch.c, ch])));
+    const bk = books.get(k), out = [];
+    for (let c = sg.c1; c <= sg.c2; c++) { const ch = bk[c]; if (!ch) continue; const a = c === sg.c1 ? sg.v1 : 1, z = c === sg.c2 ? sg.v2 : ch.v.length; for (let v = a; v <= z; v++) out.push((ch.v[v - 1] || "").replace(/\n/g, " ")); }
+    return out;
+  }).filter(Boolean).join(" ");
+  for (const x of STORIES) {
+    add(x.t); x.lt.tell.forEach(add); x.lt.quiz.flat().forEach(add); add(x.lt.pray);
+    for (const tr of fs.readdirSync("public/bible")) { const say = shortVerse(verseText(tr, x.key)); add(say); wordCands(say).forEach(add); }
+  }
+  return lines;
+};
+if (process.argv.includes("--voice-lines")) {
+  fs.mkdirSync("data_raw", { recursive: true });
+  fs.writeFileSync("data_raw/voice-lines.json", JSON.stringify(Object.fromEntries(voiceLines()), null, 1));
+  console.log("voice: " + voiceLines().size + " lines written to data_raw/voice-lines.json");
+}
+const voiceHave = fs.existsSync("public/voice") ? fs.readdirSync("public/voice").filter(f => f.endsWith(".mp3")).map(f => f.slice(0, -4)).sort() : [];
+{
+  const want = voiceLines(), missing = [...want.keys()].filter(k => !voiceHave.includes(k)).length;
+  if (missing) console.log(`voice: ${missing} of ${want.size} lines have no recording yet (python scripts/make_voice.py)`);
+}
+
 const html = tpl
   .replace(/<!--@@PWA@@-->\r?\n/, () => PWA ? PWA_HEAD + "\n" : "")
   .replace("/*@@CSS@@*/", () => cssSrc)
+  .replace("/*@@VOICE@@*/", () => "const VOICE = new Set(" + JSON.stringify(voiceHave) + ");")
   .replace("/*@@COUNTS@@*/", () => "const COUNTS = " + JSON.stringify(meta.counts) + ";")
   .replace("/*@@CORE@@*/", () => coreSrc)
   .replace("/*@@APP@@*/", () => appSrc);
@@ -124,7 +161,8 @@ if (PWA) {
   bibleFiles.sort();
   const sw = fs.readFileSync("pwa/sw.js", "utf8")
     .replace("@@SHELL@@", hash(page, fs.readFileSync("dist/studies.json"), fs.readFileSync("pwa/manifest.webmanifest"), fs.readFileSync("pwa/sw.js")))
-    .replace("@@BIBLE@@", hash(...bibleFiles.flatMap(p => [p, fs.readFileSync(p)])));
+    .replace("@@BIBLE@@", hash(...bibleFiles.flatMap(p => [p, fs.readFileSync(p)])))
+    .replace("@@VOICE@@", hash("voice", ...voiceHave.flatMap(k => [k, fs.readFileSync(`public/voice/${k}.mp3`)])));
   fs.writeFileSync("dist/sw.js", sw);
   console.log("pwa: manifest, icons and service worker added");
 }

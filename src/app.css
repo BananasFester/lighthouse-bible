@@ -52,6 +52,7 @@ a.card,a.tile,a.lvcard{color:inherit}
 html:not(.can-ask) .ask-only{display:none!important}
 html.can-ask .noask-only{display:none!important}
 html:not(.can-listen) .listen-only{display:none!important}
+html:not(.can-listen):not(.can-hear) .listen-any{display:none!important}
 .disp{font-family:var(--display);font-variation-settings:"SOFT" 100,"WONK" 0}
 
 /* shell: sea header with a wave edge, floating tab bar */
@@ -564,3 +565,21 @@ body.lesson #view{max-width:640px;padding:14px 18px 190px}
 .opts.words{grid-template-columns:repeat(3,minmax(0,1fr))}
 .ob.wd{font:800 clamp(24px,7vw,32px)/1.1 var(--sans);min-height:84px;padding:8px 4px}
 .upnext .say{flex:none}
+/* the Listen level's speakers: filled in so they read as "tap to hear", glowing while they play */
+.les.lv1 .say,.kid .upnext .say{width:58px;height:58px;background:var(--accent);color:var(--paper);box-shadow:0 4px 0 color-mix(in srgb,var(--accent) 55%,#000)}
+.les.lv1 .say .i,.kid .upnext .say .i{width:28px;height:28px}
+.les.lv1 .say:active,.kid .upnext .say:active,.hear:active{transform:translateY(3px);box-shadow:0 1px 0 color-mix(in srgb,var(--accent) 55%,#000)}
+.les.lv1 .say.big{width:110px;height:110px;box-shadow:0 6px 0 color-mix(in srgb,var(--accent) 55%,#000)}
+.les.lv1 .say.big .i{width:52px;height:52px}
+.les.lv1 .obrow{gap:12px}
+.les.lv1 .les-q{align-items:center}
+.kid .upnext p.lt{font:700 22px/1.4 var(--sans);color:var(--ink)}
+.hear{display:flex;align-items:center;gap:12px;margin:22px auto 0;padding:12px 30px 12px 20px;border-radius:999px;background:var(--accent);color:var(--paper);font:800 22px/1 var(--sans);box-shadow:0 5px 0 color-mix(in srgb,var(--accent) 55%,#000)}
+.hear .i{width:34px;height:34px}
+.say.speaking,.hear.speaking{animation:speaking 1.3s ease-out infinite}
+.say.speaking .i,.hear.speaking .i{animation:soundwave .65s ease-in-out infinite alternate}
+@keyframes speaking{0%{outline:0 solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:0}100%{outline:14px solid transparent;outline-offset:2px}}
+@keyframes soundwave{to{transform:scale(1.14)}}
+.pray1{display:flex;gap:14px;align-items:center}
+.pray1 p{margin:0;font:700 clamp(24px,6.8vw,30px)/1.4 var(--sans)}
+@media (prefers-reduced-motion:reduce){.say.speaking,.hear.speaking,.say.speaking .i,.hear.speaking .i{animation:none}.say.speaking,.hear.speaking{outline:4px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:3px}}

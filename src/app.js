@@ -245,6 +245,7 @@ function syncHTML() {
 const CAP = { sample: null, tts: null, downloads: null, sampleKnown: false };
 function initCaps() {
   if ("speechSynthesis" in window) root.classList.add("can-listen");
+  if (VOICE.size && (window.AudioContext || window.webkitAudioContext)) root.classList.add("can-hear");
   if (!hasClaude()) { Store.connect(); return; }
   window.claude.use("sample").then(s => { CAP.sample = s; CAP.sampleKnown = true; askUI(); if (curHash === "studies-new") paintCurrent(true); }).catch(() => { CAP.sampleKnown = true; });
   window.claude.use("tts").then(t => {
@@ -983,7 +984,7 @@ function vKidHome() {
     <div class="hero-txt"><h2>Hi, ${esc(firstName(ME.p))}!</h2><p>${nx ? "Let's light up<br>the path!" : "You lit up<br>the whole path!"}</p></div>
     <svg class="hero-edge" viewBox="0 0 400 22" preserveAspectRatio="none" aria-hidden="true"><path d="M0 14 C 50 4 110 22 190 12 S 330 2 400 12 V22 H0 Z" style="fill:var(--bg)"/></svg>
   </section>
-  ${nx ? `<div class="card upnext" style="--uc:${unitOf(nx.id).c}"><span class="ut">Story ${ni + 1} of ${STORIES.length}</span><div class="row" style="align-items:flex-start"><b class="grow">${esc(nx.t)}</b>${storyLv() === 1 ? `<button class="say listen-only" data-act="say-story" data-id="${nx.id}" aria-label="Hear what this story is about">${ico("volume")}</button>` : ""}</div><p>${esc(nx.tease)}</p>
+  ${nx ? `<div class="card upnext" style="--uc:${unitOf(nx.id).c}"><span class="ut">Story ${ni + 1} of ${STORIES.length}</span><div class="row" style="align-items:flex-start"><b class="grow">${esc(nx.t)}</b>${storyLv() === 1 ? sayB("say-story", "Hear what this story is about", ` data-id="${nx.id}"`) : ""}</div><p${storyLv() === 1 ? ` class="lt"` : ""}>${esc(storyLv() === 1 ? nx.lt.tell[0] : nx.tease)}</p>
     <button class="btn gilt big block" data-act="learn" data-id="${nx.id}">${ico("play", "sm")}${ni ? "Start story " + (ni + 1) : "Start your first story"}</button></div>`
     : `<div class="card upnext"><b>Every story is done!</b><p>Tap any lamp on the path to play a story again and collect all three stars.</p></div>`}
   ${path}
@@ -1002,8 +1003,6 @@ function sheetNode(id) {
 
 // ---- lessons ----
 let L = null;
-const STOPW = new Set("the and that with this from have will your they them were said when then into unto shall which what there their about would before after because upon also been come came went thee thou thy whom his her him our you are was for not but all who".split(" "));
-const bare = w => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 // Two games from one verse: pick the missing word, then build the end of the verse from word tiles.
 // n is how many words to build; four gives the missing word four choices instead of three.
 function verseGames(text, ref, n, four) {
@@ -1022,18 +1021,11 @@ function verseGames(text, ref, n, four) {
   return steps;
 }
 // For children learning to read: hear a word and tap it, then say the verse together.
-const EASY = "sun sea boat star love king fish tree lamb bird rock rain bread light sheep water house night happy hand home song".split(" ");
-function shortVerse(text) {
-  const words = text.replace(/\s+/g, " ").trim().split(" ");
-  let n = Math.min(words.length, 14);
-  for (let j = 2; j < n; j++) if (/[.!?]["”’]?$/.test(words[j]) || (j >= 5 && /[,;:]$/.test(words[j]))) { n = j + 1; break; }
-  return words.slice(0, n).join(" ").replace(/[,;:]$/, "") + (n < words.length && !/[.!?]["”’]?$/.test(words[n - 1]) ? "..." : "");
-}
 function littleGames(text, ref) {
   const say = shortVerse(text), steps = [];
-  const cands = say.split(" ").map(bare).filter(w => w.length >= 3 && w.length <= 6 && /^\p{L}+$/u.test(w) && !STOPW.has(w.toLowerCase()));
+  const cands = wordCands(say);
   if (cands.length) {
-    const ans = cands.sort((a, b) => a.length - b.length)[Math.floor(Math.random() * Math.min(3, cands.length))];
+    const ans = cands[Math.floor(Math.random() * cands.length)];
     const cap = w => /^[A-Z]/.test(ans) ? w[0].toUpperCase() + w.slice(1) : w;
     const wrong = shuffle(EASY.filter(w => w[0] !== ans[0].toLowerCase() && w !== ans.toLowerCase())).filter((w, j, a) => a.findIndex(y => y[0] === w[0]) === j).slice(0, 2).map(cap);
     steps.push({ k: "word", ans, opts: shuffle([ans, ...wrong]) });
@@ -1046,7 +1038,7 @@ async function lessonSteps(x, lv) {
   const tr = Store.get("prefs").tr;
   if (lv === 1) {
     const k = await refText(tr, x.key);
-    return [...x.tell.map((t, j) => ({ k: "tell", t, j, n: x.tell.length })), ...quizSteps(x), ...littleGames(k.text, x.key), { k: "pray" }];
+    return [...x.lt.tell.map((t, j) => ({ k: "tell", t, j, n: x.lt.tell.length })), ...quizSteps(x.lt), ...littleGames(k.text, x.key), { k: "pray" }];
   }
   const [r, k] = await Promise.all([refText(tr, x.ref), refText(tr, x.key)]);
   const kr = parseRef(x.key)[0];
@@ -1073,7 +1065,7 @@ function newLesson(o) { return Object.assign({ i: 0, miss: 0, pick: [], wrong: [
 function startStory(id) {
   const x = storyById(id); if (!x) return;
   L = newLesson({ id, x, kind: "story" });
-  lessonSteps(x, L.lv).then(st => { if (L && L.id === id) { L.steps = st; paintCurrent(true); autoSay(); } })
+  lessonSteps(x, L.lv).then(st => { if (L && L.id === id) { L.steps = st; preloadSay(); paintCurrent(true); autoSay(); } })
     .catch(() => { if (L && L.id === id) { L.err = true; paintCurrent(true); } });
 }
 async function practiceVerse(r) {
@@ -1082,33 +1074,114 @@ async function practiceVerse(r) {
   const lv = storyLv(), steps = lv === 1 ? littleGames(t.text, r) : verseGames(t.text, r, lv === 2 ? 6 : 12, lv === 3);
   if (!steps.length) return;
   L = newLesson({ id: "verse", kind: "verse", ref: r, steps, lv });
+  preloadSay();
   go("#learn-verse");
   autoSay();
 }
-// Listen level: each step is read aloud as it appears. The tap that started the lesson lets speech play.
+// ---- the narrator ----
+// At the Listen level each step is read aloud as it appears. The lines are recorded in a calm, natural voice
+// (public/voice, made by scripts/make_voice.py) and played with WebAudio; anything without a recording falls
+// back to Claude's voice or the device's own. The speaker button for what's playing glows while it plays.
+const lineOf = s => !s ? [] : s.k === "tell" ? [s.t] : s.k === "mc" ? [s.q] : s.k === "word" ? [SAY.find, s.ans] : s.k === "say" ? [SAY.say, s.text] : s.k === "pray" ? [SAY.pray, L.x.lt.pray] : [];
+const sayAct = { tell: "les-sayt", mc: "les-sayq1", word: "les-sayword", say: "les-saysay", pray: "les-sayp" };
 function autoSay() {
   if (!L || L.lv !== 1 || !L.steps || L.result) return;
   const s = L.steps[L.i]; if (!s) return;
-  const t = s.k === "tell" ? s.t : s.k === "mc" ? s.q : s.k === "word" ? "Find the word: " + s.ans + "." : s.k === "say" ? "Say it with me. " + s.text : s.k === "pray" ? "Let's pray. " + L.x.pray : "";
-  if (t) speak(t);
+  speak(lineOf(s), `[data-act="${sayAct[s.k]}"]`);
 }
+function preloadSay() {
+  if (!L || L.lv !== 1 || !L.steps) return;
+  const lines = [SAY.find, SAY.say, SAY.pray, SAY.no, ...SAY.ok, ...SAY.win];
+  for (const s of L.steps) lines.push(...lineOf(s), ...(s.k === "mc" ? s.opts : []));
+  lines.forEach(t => clipOf(t));
+}
+function audioCtx() {
+  try { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === "suspended") AC.resume(); return AC; } catch (e) { return null; }
+}
+// The tap that starts a lesson unlocks sound for the steps that speak by themselves.
 function primeSpeech() {
+  const ac = audioCtx();
+  if (ac) try { const b = ac.createBuffer(1, 1, 22050), src = ac.createBufferSource(); src.buffer = b; src.connect(ac.destination); src.start(0); } catch (e) {}
   if (CAP.tts || !window.speechSynthesis) return;
   try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
 }
-function stopSpeak() { if (CAP.tts) { try { CAP.tts.stop(); } catch (e) {} } if (window.speechSynthesis) speechSynthesis.cancel(); }
-function speak(text) {
+const NAR = { seq: 0, src: null, clips: new Map() };
+// A recording, fetched and decoded once (null if there is none or it won't load)
+function clipOf(text) {
+  const key = voiceKey(text);
+  if (!VOICE.has(key)) return Promise.resolve(null);
+  if (!NAR.clips.has(key)) {
+    const p = fetch("voice/" + key + ".mp3").then(r => { if (!r.ok) throw new Error(); return r.arrayBuffer(); })
+      .then(ab => { const ac = audioCtx(); if (!ac) throw new Error(); return new Promise((res, rej) => ac.decodeAudioData(ab, res, rej)); })
+      .catch(() => { NAR.clips.delete(key); return null; });
+    NAR.clips.set(key, p);
+  }
+  return NAR.clips.get(key);
+}
+function playClip(buf, seq) {
+  return new Promise(res => {
+    const ac = audioCtx(); if (!ac || seq !== NAR.seq) return res(false);
+    const src = ac.createBufferSource(); src.buffer = buf; src.connect(ac.destination);
+    src.onended = () => { if (NAR.src === src) NAR.src = null; res(true); };
+    NAR.src = src; src.start();
+  });
+}
+// The device's own voice, when there's no recording: the gentlest English voice it has, a little slow.
+let webVoice;
+function pickVoice() {
+  if (webVoice !== undefined || !window.speechSynthesis) return webVoice;
+  const vs = speechSynthesis.getVoices().filter(v => /^en[-_]/i.test(v.lang)); if (!vs.length) return null;
+  const score = v => (/natural|neural|enhanced|premium|siri/i.test(v.name) ? 8 : 0) + (/samantha|ava|allison|susan|serena|karen|moira|aria|jenny|google us english/i.test(v.name) ? 4 : 0) + (/en[-_]us/i.test(v.lang) ? 2 : 0) + (v.localService ? 1 : 0) - (/compact|novelty|whisper|zarvox|trinoids|albert|bad news|bells|boing|bubbles|cellos|jester|organ|superstar|wobble/i.test(v.name) ? 20 : 0);
+  return (webVoice = vs.sort((a, b) => score(b) - score(a))[0]);
+}
+if (window.speechSynthesis) try { speechSynthesis.addEventListener("voiceschanged", () => { webVoice = undefined; }); } catch (e) {}
+function sayWeb(text, seq) {
+  return new Promise(res => {
+    if (seq !== NAR.seq) return res();
+    const web = () => {
+      if (!window.speechSynthesis) return res();
+      const u = new SpeechSynthesisUtterance(text), v = pickVoice();
+      if (v) u.voice = v; u.lang = v ? v.lang : "en-US"; u.rate = 0.85; u.pitch = 1;
+      const t = setTimeout(res, 4000 + text.length * 110);
+      u.onend = u.onerror = () => { clearTimeout(t); res(); };
+      speechSynthesis.speak(u);
+    };
+    if (CAP.tts) Promise.resolve(CAP.tts.speak([{ text, id: "les" }])).then(() => res(), e => { if (!e || (e.code !== "viewer_stopped" && e.code !== "cancelled")) web(); else res(); });
+    else web();
+  });
+}
+function markSay(sel) {
+  $$(".speaking").forEach(b => b.classList.remove("speaking"));
+  const b = typeof sel === "string" ? $(sel) : sel;
+  if (b && b.classList) b.classList.add("speaking");
+}
+function stopSpeak() {
+  NAR.seq++;
+  if (NAR.src) { try { NAR.src.onended = null; NAR.src.stop(); } catch (e) {} NAR.src = null; }
+  if (CAP.tts) { try { CAP.tts.stop(); } catch (e) {} }
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  markSay(null);
+}
+// Say one line or several in a row. mark is the speaker button (or its selector) to light up meanwhile.
+function speak(lines, mark) {
   if (Player.on) Player.stop();
   stopSpeak();
-  const web = () => { if (!window.speechSynthesis) return; const u = new SpeechSynthesisUtterance(text); u.lang = "en-US"; u.rate = 0.95; speechSynthesis.speak(u); };
-  if (CAP.tts) Promise.resolve(CAP.tts.speak([{ text, id: "les" }])).catch(e => { if (!e || (e.code !== "viewer_stopped" && e.code !== "cancelled")) web(); });
-  else web();
+  const seq = ++NAR.seq; lines = [].concat(lines).filter(Boolean);
+  markSay(mark);
+  (async () => {
+    for (let i = 0; i < lines.length && seq === NAR.seq; i++) {
+      const buf = await clipOf(lines[i]);
+      if (seq !== NAR.seq) return;
+      if (!(buf && await playClip(buf, seq))) await sayWeb(lines[i], seq);
+      if (i < lines.length - 1) await new Promise(r => setTimeout(r, 220));
+    }
+    if (seq === NAR.seq) markSay(null);
+  })();
 }
 // Short, soft sounds for right answers, misses and a finished lesson (kids can turn them off under Me).
 let AC = null;
 function sound(kind) {
-  if (Store.get("prefs").snd === false) return;
-  try { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === "suspended") AC.resume(); } catch (e) { return; }
+  if (Store.get("prefs").snd === false || !audioCtx()) return;
   const notes = kind === "ok" ? [660, 880] : kind === "win" ? [523, 659, 784, 1047] : [247, 208];
   notes.forEach((f, i) => {
     const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime + i * 0.11;
@@ -1117,6 +1190,8 @@ function sound(kind) {
     o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + 0.26);
   });
 }
+// a round speaker button; at the Listen level it is filled in so it reads as "tap to hear"
+const sayB = (act, label, extra) => `<button class="say listen-any" data-act="${act}"${extra || ""} aria-label="${esc(label)}">${ico("volume")}</button>`;
 const lesHome = () => L && L.kind === "verse" ? "#verses" : "#home";
 function vLesson(id) {
   if (!L || L.id !== id) {
@@ -1127,14 +1202,16 @@ function vLesson(id) {
   const head = `<div class="les-top"><button class="ibtn" data-act="les-quit" aria-label="Leave">${ico("x")}</button><div class="lbar" role="progressbar" aria-label="Lesson progress" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div></div>`;
   let inner = "", foot = "";
   const next = (label, cls) => `<button class="btn big block ${cls || "gilt"}" data-act="les-next">${label}</button>`;
-  const sayBtn = (act, label) => `<button class="say" data-act="${act}" aria-label="${label || "Listen"}">${ico("volume")}</button>`;
+  const sayBtn = (act, label) => sayB(act, label || "Listen");
+  // the Listen level's big "hear it" button: a sound you can see, glowing while it plays
+  const hearBtn = act => L.lv === 1 ? `<button class="hear listen-any" data-act="${act}" aria-label="Hear it again">${ico("volume")}<span>Listen</span></button>` : "";
   if (L.err) { inner = `<div class="empty">${ico("info")}<p>Couldn't load the story. Check your connection and try again.</p></div>`; foot = `<button class="btn big block sec" data-act="les-quit">Back</button>`; }
   else if (!L.steps) inner = `<div class="les-load"><span class="thinking">Getting the story ready...</span></div>`;
   else if (L.result) {
     const r = L.result, cf = ["#ffcd57", "#e8705a", "#3fa796", "#4285c4", "#d9628f", "#8a6fd1"];
     inner = `<div class="confetti" aria-hidden="true">${Array.from({ length: 30 }, (_, j) => `<i style="left:${(j * 37) % 100}%;background:${cf[j % cf.length]};animation-delay:${((j * 7) % 10) / 10}s;animation-duration:${2.2 + (j % 5) * 0.35}s"></i>`).join("")}</div>
       <div class="win"><div class="winstars">${[1, 2, 3].map(k => `<span class="${k <= r.s ? "on" : ""}" style="animation-delay:${k * 0.18}s">${ico("star")}</span>`).join("")}</div>
-      <h2>${r.s === 3 ? "Perfect!" : r.s === 2 ? "Great job!" : "You did it!"}</h2>
+      <h2>${esc(SAY.win[r.s - 1])}</h2>
       <p>${L.kind === "verse" ? "You practiced " + esc(formatRef(L.ref)) + "." : "You finished " + esc(L.x.t) + "."}</p>
       <div class="winrow">${r.gain ? `<div class="wbox st">${ico("star")}<b>+${r.gain}</b><span>${r.gain === 1 ? "star" : "stars"}</span></div>` : ""}<div class="wbox fl">${ico("flame")}<b>${r.streak}</b><span>day streak</span></div></div>
       ${r.added ? `<p class="small muted">${esc(formatRef(r.added))} is in your verses now. Practice it under Verses.</p>` : ""}</div>`;
@@ -1142,16 +1219,16 @@ function vLesson(id) {
   } else if (s.k === "tell") {
     inner = `${s.j === 0 ? `<p class="les-k">${esc(unitOf(L.id).t)}</p><h2 class="les-h">${esc(L.x.t)}</h2>` : ""}
       <div class="tellc">${esc(s.t)}</div>
-      <button class="btn sec lsn listen-only" data-act="les-sayt">${ico("volume", "sm")}${L.lv === 1 ? "Hear it again" : "Listen"}</button>`;
+      ${L.lv === 1 ? hearBtn("les-sayt") : `<button class="btn sec lsn listen-only" data-act="les-sayt">${ico("volume", "sm")}Listen</button>`}`;
     foot = next("Continue");
   } else if (s.k === "word") {
     inner = `<p class="les-k">Tap the word you hear</p>
-      <button class="say big listen-only" data-act="les-sayword" aria-label="Hear the word">${ico("volume")}</button>
+      <button class="say big listen-any" data-act="les-sayword" aria-label="Hear the word">${ico("volume")}</button>
       <div class="opts words">${s.opts.map((o, j) => { const no = L.wrong.includes(j), ok = L.state === "ok" && o === s.ans; return `<button class="ob wd${no ? " no" : ""}${ok ? " ok" : ""}${no && L.flash === j ? " shake" : ""}" data-act="les-pick" data-j="${j}"${no || L.state === "ok" ? " disabled" : ""}>${esc(o)}</button>`; }).join("")}</div>`;
   } else if (s.k === "say") {
     inner = `<p class="les-k">Say it with me</p>
       <div class="tellc say-v">${esc(s.text)}</div><cite class="les-c">${esc(formatRef(s.ref))}</cite>
-      <button class="btn sec lsn listen-only" data-act="les-saysay">${ico("volume", "sm")}Hear it again</button>`;
+      ${hearBtn("les-saysay")}`;
     foot = next("I said it!");
   } else if (s.k === "read") {
     inner = `${s.ex ? `<p class="les-k">From the Bible</p>` : s.j === 0 ? `<p class="les-k">${esc(unitOf(L.id).t)}</p><h2 class="les-h">${esc(L.x.t)}</h2>` : `<p class="les-k">Keep reading</p>`}
@@ -1164,13 +1241,18 @@ function vLesson(id) {
       : `<p class="les-k">Pick the missing word</p><blockquote class="les-v">${s.words.map((w, j) => j === s.at ? esc(w).replace(s.ans, `<span class="gap">${L.state === "ok" ? esc(s.ans) : "&nbsp;"}</span>`) : esc(w)).join(" ")}</blockquote><cite class="les-c">${esc(formatRef(s.ref))}</cite>`;
     // at the Listen level each answer has its own speaker, so a child who can't read it yet can hear it
     const hear = L.lv === 1 && s.k === "mc";
-    inner += `<div class="opts${s.k === "blank" ? " three" : ""}">${s.opts.map((o, j) => { const no = L.wrong.includes(j), ok = L.state === "ok" && o === s.ans; const b = `<button class="ob${no ? " no" : ""}${ok ? " ok" : ""}${no && L.flash === j ? " shake" : ""}" data-act="les-pick" data-j="${j}"${no || L.state === "ok" ? " disabled" : ""}>${esc(o)}</button>`; return hear ? `<div class="obrow"><button class="say sm listen-only" data-act="les-sayo" data-j="${j}" aria-label="Hear this answer">${ico("volume", "sm")}</button>${b}</div>` : b; }).join("")}</div>`;
+    inner += `<div class="opts${s.k === "blank" ? " three" : ""}">${s.opts.map((o, j) => { const no = L.wrong.includes(j), ok = L.state === "ok" && o === s.ans; const b = `<button class="ob${no ? " no" : ""}${ok ? " ok" : ""}${no && L.flash === j ? " shake" : ""}" data-act="les-pick" data-j="${j}"${no || L.state === "ok" ? " disabled" : ""}>${esc(o)}</button>`; return hear ? `<div class="obrow">${sayB("les-sayo", "Hear this answer", ` data-j="${j}"`)}${b}</div>` : b; }).join("")}</div>`;
   } else if (s.k === "build") {
     inner = `<p class="les-k">Build the verse</p><cite class="les-c">${esc(formatRef(s.ref))}</cite>
       <p class="les-given">${esc(s.given.join(" "))}${s.given.length ? " ..." : ""}</p>
       <div class="wans${L.flash === "b" ? " shake" : ""}${L.state === "ok" ? " ok" : ""}">${L.pick.map((b, p) => `<button class="wt" data-act="les-unpick" data-p="${p}"${L.state === "ok" ? " disabled" : ""}>${esc(s.bank[b].w)}</button>`).join("") || `<span class="wph">Tap the words in order</span>`}</div>
       <div class="wbank">${s.bank.map((t, b) => `<button class="wt${L.pick.includes(b) ? " used" : ""}" data-act="les-tile" data-b="${b}" data-o="${t.o}"${L.pick.includes(b) || L.state === "ok" ? " disabled" : ""}>${esc(t.w)}</button>`).join("")}</div>`;
     if (L.state !== "ok") foot = `<button class="btn big block gilt" data-act="les-check"${L.pick.length === s.bank.length ? "" : " disabled"}>Check</button>`;
+  } else if (s.k === "pray" && L.lv === 1) {
+    inner = `<p class="les-k">Let's pray</p>
+      <div class="card wonder pray1">${ico("heart")}<p>${esc(L.x.lt.pray)}</p></div>
+      ${hearBtn("les-sayp")}`;
+    foot = next("Amen!");
   } else if (s.k === "pray") {
     inner = `<p class="les-k">Wonder and pray</p>
       <div class="card wonder">${ico("bulb")}<div><b>Wonder</b><p>${esc(L.x.q)}</p><span class="small muted">Talk about it with your family.</span></div>${sayBtn("les-sayw")}</div>
@@ -1178,8 +1260,8 @@ function vLesson(id) {
     foot = next("Amen!");
   }
   if (s && (s.k === "mc" || s.k === "blank" || s.k === "build" || s.k === "word") && !L.result) {
-    if (L.state === "ok") foot = `<div class="fb ok" role="status">${ico("check")}<b>${["Great job!", "That's right!", "Well done!", "You got it!"][L.i % 4]}</b></div>${next("Continue", "okb")}`;
-    else if (L.flash != null) foot = `<div class="fb no" role="status"><b>Not quite. Try again!</b></div>` + foot;
+    if (L.state === "ok") foot = `<div class="fb ok" role="status">${ico("check")}<b>${esc(SAY.ok[L.i % 4])}</b></div>${next("Continue", "okb")}`;
+    else if (L.flash != null) foot = `<div class="fb no" role="status"><b>${esc(SAY.no)}</b></div>` + foot;
   }
   return { tab: "home", lesson: true, body: `${head}<div class="les lv${L.lv}">${inner}</div>${foot ? `<div class="les-foot"><div>${foot}</div></div>` : ""}` };
 }
@@ -1207,6 +1289,7 @@ function finishLesson() {
   addDay(pr); Store.save("prog");
   L.result = { s, gain, added, streak: streak() };
   sound("win");
+  if (L.lv === 1) setTimeout(() => { if (L && L.result) speak(SAY.win[s - 1]); }, 700);
   paintCurrent(true);
 }
 
@@ -2289,6 +2372,7 @@ const ACTS = {
     if (s.opts[j] === s.ans) { L.state = "ok"; L.flash = null; sound("ok"); }
     else { if (!L.wrong.includes(j)) { L.wrong.push(j); L.miss++; } L.flash = j; sound("no"); }
     paintCurrent(true);
+    if (L.lv === 1) { stopSpeak(); const i = L.i; setTimeout(() => { if (L && L.i === i && !L.result) speak(L.state === "ok" ? SAY.ok[i % 4] : SAY.no); }, 320); }
   },
   "les-tile": el => { const b = +el.dataset.b; if (!L.pick.includes(b)) L.pick.push(b); L.flash = null; paintCurrent(true); },
   "les-unpick": el => { L.pick.splice(+el.dataset.p, 1); L.flash = null; paintCurrent(true); },
@@ -2305,13 +2389,13 @@ const ACTS = {
   "les-say": () => { const s = L.steps[L.i]; speak(s.vs.map(v => v.t).join(" ")); },
   "les-sayq": () => { const s = L.steps[L.i]; speak(s.q + " " + s.opts.join(". ") + "."); },
   "les-sayw": () => speak(L.x.q),
-  "les-sayt": () => speak(L.steps[L.i].t),
-  "les-sayword": () => speak(L.steps[L.i].ans),
-  "les-saysay": () => speak(L.steps[L.i].text),
-  "les-sayq1": () => speak(L.steps[L.i].q),
-  "les-sayo": el => speak(L.steps[L.i].opts[+el.dataset.j]),
-  "say-story": el => { const x = storyById(el.dataset.id); if (x) speak(x.t + ". " + x.tease); },
-  "les-sayp": () => speak(L.x.pray),
+  "les-sayt": el => speak(L.steps[L.i].t, el),
+  "les-sayword": el => speak(L.steps[L.i].ans, el),
+  "les-saysay": el => speak(L.steps[L.i].text, el),
+  "les-sayq1": el => speak(L.steps[L.i].q, el),
+  "les-sayo": el => speak(L.steps[L.i].opts[+el.dataset.j], el),
+  "say-story": el => { const x = storyById(el.dataset.id); if (x) { primeSpeech(); speak(storyLv() === 1 ? [x.t, x.lt.tell[0]] : x.t + ". " + x.tease, el); } },
+  "les-sayp": el => speak(L.lv === 1 ? L.x.lt.pray : L.x.pray, el),
   "kv-practice": el => practiceVerse(el.dataset.r),
   "sheet-bg": (el, e) => { if (e.target === el) closeSheet(); },
   "sheet-close": () => closeSheet(),
