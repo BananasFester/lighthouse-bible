@@ -580,6 +580,9 @@ body.lesson #view{max-width:640px;padding:14px 18px 190px}
 .say.speaking .i,.hear.speaking .i{animation:soundwave .65s ease-in-out infinite alternate}
 @keyframes speaking{0%{outline:0 solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:0}100%{outline:14px solid transparent;outline-offset:2px}}
 @keyframes soundwave{to{transform:scale(1.14)}}
+/* the word being read lights up, like a finger following along */
+.rw{border-radius:.25em;transition:background-color .12s,color .12s,box-shadow .12s}
+.rw.on{background:var(--light);color:var(--lightink);box-shadow:0 0 0 .1em var(--light)}
 .pray1{display:flex;gap:14px;align-items:center}
 .pray1 p{margin:0;font:700 clamp(24px,6.8vw,30px)/1.4 var(--sans)}
 @media (prefers-reduced-motion:reduce){.say.speaking,.hear.speaking,.say.speaking .i,.hear.speaking .i{animation:none}.say.speaking,.hear.speaking{outline:4px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:3px}}

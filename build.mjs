@@ -141,7 +141,11 @@ const voiceHave = fs.existsSync("public/voice") ? fs.readdirSync("public/voice")
 const html = tpl
   .replace(/<!--@@PWA@@-->\r?\n/, () => PWA ? PWA_HEAD + "\n" : "")
   .replace("/*@@CSS@@*/", () => cssSrc)
-  .replace("/*@@VOICE@@*/", () => "const VOICE = new Set(" + JSON.stringify(voiceHave) + ");")
+  .replace("/*@@VOICE@@*/", () => {
+    // each recording's word times (hundredths of a second: when each word starts, then when the last one ends)
+    const times = fs.existsSync("data/voice-times.json") ? JSON.parse(fs.readFileSync("data/voice-times.json", "utf8")) : {};
+    return "const VOICE = new Map(Object.entries(" + JSON.stringify(Object.fromEntries(voiceHave.map(k => [k, times[k] || []]))) + "));";
+  })
   .replace("/*@@COUNTS@@*/", () => "const COUNTS = " + JSON.stringify(meta.counts) + ";")
   .replace("/*@@CORE@@*/", () => coreSrc)
   .replace("/*@@APP@@*/", () => appSrc);

@@ -375,6 +375,13 @@ async def main():
             check(await page.locator(".speaking").count() == 0, "the glow stops when the line is done", errors)
             await page.click("[data-act=les-sayt]"); await page.wait_for_timeout(300)
             check(await page.locator(".hear.speaking").count() == 1, "tapping Listen plays it again", errors)
+            lit = []
+            for _ in range(30):
+                w = await page.evaluate("[...document.querySelectorAll('.tellc .rw.on')].map(e => e.textContent)")
+                if w and (not lit or lit[-1] != w[0]): lit.append(w[0])
+                await page.wait_for_timeout(60)
+            check(lit[:3] == ["God", "made", "everything."], f"each word lights up as it is read ({lit})", errors)
+            await page.screenshot(path=f"{OUT}/f25b-listen-words.png")
         cls, seen = await lesson_for("Lily", "f25-listen-tell.png", listen_checks)
         check("lv1" in cls and "Tap the word you hear" in seen and "Say it with me" in seen and "Let's pray" in seen.__str__().replace("’", "'") and "Keep reading" not in seen, f"Lily (6) gets Listen: retelling, hear the word, say the verse, pray ({seen})", errors)
         cls, seen = await lesson_for("Ruth", "f26-bible-read.png")
