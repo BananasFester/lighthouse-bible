@@ -41,6 +41,33 @@ async def add_person(page, name, age, sex=None):
     await page.click("[data-act=pf-save]")
     await page.wait_for_timeout(400)
 
+async def play_lesson(page, shots=None, misses=None):
+    """Play the open lesson to the end: continue through reading, try answers until one is right,
+    and build the verse from the tiles in order. Returns how many steps it took."""
+    misses = misses if misses is not None else [0]
+    for n in range(80):
+        if await page.locator(".win").count():
+            return n
+        if shots and n in shots:
+            await page.screenshot(path=shots[n])
+        if await page.locator("[data-act=les-next]").count():
+            await page.click("[data-act=les-next]")
+        elif await page.locator(".ob:not([disabled])").count():
+            await page.locator(".ob:not([disabled])").first.click()
+            await page.wait_for_timeout(150)
+            if await page.locator(".fb.no").count():
+                misses[0] += 1
+        elif await page.locator(".wbank .wt:not([disabled])").count():
+            order = await page.evaluate("[...document.querySelectorAll('.wbank .wt')].map(b => [+b.dataset.o, +b.dataset.b]).sort((a, b) => a[0] - b[0]).map(x => x[1])")
+            for b in order:
+                await page.click(f".wbank .wt[data-b='{b}']")
+            await page.click("[data-act=les-check]")
+            await page.wait_for_timeout(150)
+            if await page.locator(".fb.no").count():
+                misses[0] += 1
+        await page.wait_for_timeout(250)
+    return -1
+
 async def main():
     errors = []
     async with async_playwright() as p:
@@ -97,19 +124,49 @@ async def main():
         check(await page.evaluate("document.documentElement.classList.contains('kid')"), "kid mode on for Sam", errors)
         h2 = await page.text_content(".hero-txt h2")
         check("Sam" in h2, f"kids' home greets by name ({h2})", errors)
-        check(await page.locator(".story.next").count() == 1, "story path shows the next story", errors)
+        check(await page.locator(".node.cur").count() == 1 and await page.locator(".node.lock").count() == 37, "path: first story open, the rest locked", errors)
+        check(await page.locator("#tabs a").count() == 4, "kids get four tabs", errors)
+        check("Sam" in await page.text_content(".who-tb"), "switch pill shows the name", errors)
         await page.screenshot(path=f"{OUT}/f5-kid-home.png")
         await page.screenshot(path=f"{OUT}/f5b-kid-home-full.png", full_page=True)
+        await page.click(".node.lock >> nth=0"); await page.wait_for_timeout(300)
+        check(not await page.locator("#layer .sheet").count(), "a locked story doesn't open", errors)
 
-        await page.click(".story.next"); await page.wait_for_timeout(1500)
-        check(await page.evaluate("location.hash") == "#story-creation", "first story opens", errors)
-        check(await page.evaluate("document.querySelectorAll('#psg .v').length") == 31, "story passage shows Genesis 1:1-31", errors)
-        await page.screenshot(path=f"{OUT}/f6-story.png", full_page=True)
-        await page.click("[data-act=story-done]"); await page.wait_for_timeout(500)
-        check("creation" in ((await L(f"p-{sam}-prog")) or {}).get("sto", {}), "story progress saved to Sam", errors)
+        await page.click(".node.cur"); await page.wait_for_timeout(400)
+        await page.screenshot(path=f"{OUT}/f6-node-sheet.png")
+        await page.click("#layer [data-act=learn]"); await page.wait_for_timeout(1500)
+        check(await page.evaluate("location.hash") == "#learn-creation", "the first lesson opens", errors)
+        check(not await page.is_visible("#tabs"), "lessons are full screen", errors)
+        await page.screenshot(path=f"{OUT}/f7-lesson-read.png")
+        # a wrong answer first, to check the feedback
+        while await page.locator("[data-act=les-next]").count() and not await page.locator(".ob").count():
+            await page.click("[data-act=les-next]"); await page.wait_for_timeout(200)
+        await page.screenshot(path=f"{OUT}/f8-lesson-question.png")
+        await page.evaluate("[...document.querySelectorAll('.ob')].find(b => !['Light'].includes(b.textContent)).click()")
+        await page.wait_for_timeout(300)
+        check(await page.locator(".fb.no").count() == 1, "a wrong answer says try again", errors)
+        await page.screenshot(path=f"{OUT}/f9-lesson-wrong.png")
+        misses = [1]
+        steps = await play_lesson(page, {3: f"{OUT}/f10-lesson-blank.png", 5: f"{OUT}/f11-lesson-build.png"}, misses)
+        check(steps > 0, f"the lesson plays through to the end ({steps} steps)", errors)
+        await page.wait_for_timeout(1400)
+        await page.screenshot(path=f"{OUT}/f12-lesson-win.png")
+        sto = ((await L(f"p-{sam}-prog")) or {}).get("sto", {})
+        want = 3 if misses[0] == 0 else 2 if misses[0] <= 2 else 1
+        check(sto.get("creation", {}).get("s") == want, f"{misses[0]} misses give {want} stars ({sto.get('creation')})", errors)
         check("creation" not in ((await L("prog")) or {}).get("sto", {}), "Steve's progress untouched", errors)
-        await go("#stories", 700)
-        await page.screenshot(path=f"{OUT}/f7-stories.png")
+        check(any(x["r"] == "GEN 1:1" for x in (await L(f"p-{sam}-memory"))["items"]), "the story's verse goes to Sam's verses", errors)
+        await page.click("[data-act=les-done]"); await page.wait_for_timeout(900)
+        check(await page.locator(".node.done").count() == 1 and await page.locator(".node.cur").count() == 1, "the next story unlocks", errors)
+        await page.screenshot(path=f"{OUT}/f13-kid-path-after.png")
+        await go("#verses", 900)
+        await page.screenshot(path=f"{OUT}/f14-kid-verses.png")
+        await page.click("[data-act=kv-practice]"); await page.wait_for_timeout(900)
+        check(await play_lesson(page) > 0, "verse practice plays through", errors)
+        await page.click("[data-act=les-done]"); await page.wait_for_timeout(700)
+        check(await page.evaluate("location.hash") == "#verses", "verse practice returns to verses", errors)
+        await go("#me", 800)
+        await page.screenshot(path=f"{OUT}/f15-kid-me.png", full_page=True)
 
         # Sam's highlight stays Sam's
         await go("#read-jhn-1", 1300)
@@ -134,13 +191,13 @@ async def main():
         await go("#me", 600)
         await page.click("[data-act=who-open]"); await page.wait_for_timeout(400)
         await page.click(f"[data-act=who-pick][data-id='{ids['Ella']}']"); await page.wait_for_timeout(1000)
-        check(await page.locator(".levels").count() == 1 and await page.locator(".story.next").count() == 0, "a teen gets the regular home", errors)
+        check(await page.locator(".levels").count() == 1 and await page.locator(".node").count() == 0, "a teen gets the regular home", errors)
         await page.screenshot(path=f"{OUT}/f8-teen-home.png")
 
         # remove Ella while she's reading
         await go("#me-family", 700)
-        await page.click(f"[data-act=pf-edit][data-id='{ids['Ella']}']"); await page.wait_for_timeout(400)
-        await page.click("[data-act=pf-del]"); await page.wait_for_timeout(300)
+        await page.screenshot(path=f"{OUT}/f16-family.png", full_page=True)
+        await page.click(f"[data-act=pf-del][data-id='{ids['Ella']}']"); await page.wait_for_timeout(300)
         await page.click("[data-act=cf-yes]"); await page.wait_for_timeout(900)
         keys = await page.evaluate("Object.keys(localStorage)")
         check(not any(k.startswith(f"lampbible:p-{ids['Ella']}-") for k in keys), "Ella's data removed", errors)
@@ -150,18 +207,18 @@ async def main():
         # dark, desktop and narrow pickers
         await page.evaluate("document.documentElement.setAttribute('data-theme','dark')")
         await page.click("[data-act=who-open]"); await page.wait_for_timeout(600)
-        await page.screenshot(path=f"{OUT}/f9-picker-dark.png")
+        await page.screenshot(path=f"{OUT}/f17-picker-dark.png")
         await page.click(f"[data-act=who-pick][data-id='{sam}']"); await page.wait_for_timeout(1200)
-        await page.screenshot(path=f"{OUT}/f10-kid-home-dark.png")
+        await page.screenshot(path=f"{OUT}/f18-kid-home-dark.png")
         await page.evaluate("document.documentElement.removeAttribute('data-theme')")
         await page.set_viewport_size({"width": 1280, "height": 820})
         await page.click("[data-act=who-open]"); await page.wait_for_timeout(600)
-        await page.screenshot(path=f"{OUT}/f11-picker-desktop.png")
+        await page.screenshot(path=f"{OUT}/f19-picker-desktop.png")
         await page.click("[data-act=who-close]"); await page.wait_for_timeout(800)
-        await page.screenshot(path=f"{OUT}/f12-kid-desktop.png")
+        await page.screenshot(path=f"{OUT}/f20-kid-desktop.png")
         await page.set_viewport_size({"width": 360, "height": 740})
         await page.click("[data-act=who-open]"); await page.wait_for_timeout(600)
-        await page.screenshot(path=f"{OUT}/f13-picker-360.png")
+        await page.screenshot(path=f"{OUT}/f21-picker-360.png")
         check(await page.evaluate("document.documentElement.scrollWidth") <= 360, "picker fits 360px", errors)
         await page.click("[data-act=who-close]"); await page.wait_for_timeout(800)
         check(await page.evaluate("document.documentElement.scrollWidth") <= 360, "kids' home fits 360px", errors)
@@ -188,11 +245,12 @@ async def main():
 
         await page.click(f"[data-act=who-pick][data-id='{ben}']"); await page.wait_for_timeout(1500)
         check(f"data/users/u1/p-{ben}-prefs" in await page.evaluate("Object.keys(window.__db)"), "Ben's starting prefs uploaded when chosen", errors)
-        await page.click("[data-act=kid-ask]"); await page.wait_for_timeout(800)
+        await page.evaluate("location.hash = '#read-jhn-3'"); await page.wait_for_timeout(1300)
+        await page.click("#v16"); await page.click("[data-act=sel-ask]"); await page.wait_for_timeout(600)
         await page.click("[data-act=ask-sug]"); await page.wait_for_timeout(600)
         prompt = await page.evaluate("window.__log.filter(x => x[0] === 'sample').slice(-1)[0][1]")
         check("9-year-old boy named Ben" in prompt, "Ask Claude writes for Ben's age", errors)
-        await page.screenshot(path=f"{OUT}/f14-kid-ask.png")
+        await page.screenshot(path=f"{OUT}/f22-kid-ask.png")
         await page.keyboard.press("Escape")
 
         # turn Ask off for Ben
@@ -216,4 +274,5 @@ async def main():
         await br.close()
     return finish(errors)
 
-sys.exit(asyncio.run(main()))
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

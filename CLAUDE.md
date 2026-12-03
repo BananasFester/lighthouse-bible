@@ -7,7 +7,7 @@ A Bible reader with leveled guided studies, built for the owner's friends and fa
 - `npm run build`: validates studies, plans and the verse of the day list, then writes `dist/` (`index.html` with `src/app.css`, `src/core.js` and `src/app.js` inlined, plus `studies.json` and `bible/` copied from `public/`). It fails on bad references, missing fields or any dash character.
 - `node build.mjs --pwa`: the GitHub Pages build. It also adds `pwa/` (manifest, icons, `sw.js` with cache versions filled in) and the matching head tags at `<!--@@PWA@@-->` in `src/app.html`. Never publish a `--pwa` build to the Claude artifact.
 - `npm run serve`: serves `dist/` at http://localhost:8765.
-- `npm test`: builds, then runs `test/run.py` (no Claude, plain static hosting), `test/mock.py` (mocked `window.claude` capabilities), `test/builder.py` (study builder) and `test/family.py` (profiles, the picker, the kids' home and profile sync). These need Python Playwright: `pip install -r test/requirements.txt` and `python -m playwright install chromium`, or set `CHROME_PATH`.
+- `npm test`: builds, then runs `test/run.py` (no Claude, plain static hosting), `test/mock.py` (mocked `window.claude` capabilities), `test/builder.py` (study builder) and `test/family.py` (profiles, the picker, the kids' path and a full lesson, and profile sync). These need Python Playwright: `pip install -r test/requirements.txt` and `python -m playwright install chromium`, or set `CHROME_PATH`.
 - `npm run test:visual`: also saves screenshots to `test/shots/v-*.png` (phone light and dark, desktop, 360px). Look at them after any UI change. If Google Fonts is blocked in your environment, run `bash test/get_fonts.sh` first.
 - `node build.mjs --refs` lists every study passage, and `--plans` prints the reading plan days.
 
@@ -31,10 +31,10 @@ A Bible reader with leveled guided studies, built for the owner's friends and fa
 - **capabilities**: `initCaps` loads `sample`, `tts` and `downloads` into `CAP`.
 - **Bible text**: `loadBook(tr, bookIndex)` fetches `bible/<TR>/<CODE>.json`. Each chapter is `{c, v: [verses], m: layout digits, t: superscription, h: Psalm 119 headings}`.
 - **router**: `route` and `paintCurrent` map `location.hash` to a view function that returns `{tab, top, body, mount}`.
-- **views**: home (`HERO` harbor scene, verse of the day, levels), kids (`vKidHome`, `vStories`, `vStory`), reader (verse selection dock), studies and sessions, study builder (`buildPrompt`, `askJSON`, `generateStudy`, `normalizeStudy`), plans, me (library, journal, memory verses, preferences, About), search.
+- **views**: home (`HERO` harbor scene, verse of the day, levels), kids (`vKidHome`, the path of story lessons by unit, with stars from `prog.sto[id] = {ts, s}`; `vLesson` at `#learn-<id>`, a full screen lesson in the module state `L`: read cards, the `quiz` questions, then `verseGames` (missing word, build the verse) and pray; `vKidVerses` and `vKidMe`. `applyPerson` swaps in the four kid tabs, and `sound` plays soft WebAudio notes unless `prefs.snd` is false), reader (verse selection dock), studies and sessions, study builder (`buildPrompt`, `askJSON`, `generateStudy`, `normalizeStudy`), plans, me (library, journal, memory verses, preferences, About), search.
 - **sheets, verse image** (canvas backgrounds in `BGS`), **ask Claude** (`openAsk`), **audio** (`Player`: Claude tts with a speechSynthesis fallback).
 - **actions**: `ACTS` maps `data-act` attribute values to handlers. All clicks are delegated from one listener.
-- `src/core.js`: `BOOKS`, `parseRef`, `formatRef`, `VOTD` (verse of the day refs), `KID_VOTD` (short verses for kids), `STORIES` (the kids' Bible story path: `{id, t, ref, tease, q, pray}`), `PLANS` and `buildPlan`. Core strings aren't curled by the build, so write curly apostrophes (’) there.
+- `src/core.js`: `BOOKS`, `parseRef`, `formatRef`, `VOTD` (verse of the day refs), `STORIES` (the kids' Bible story path: `{id, t, ref, tease, q, pray, key, quiz}`; `key` is a verse inside the passage used for the word games, and each `quiz` item is `[question, right answer, wrong, wrong]`), `UNITS` (the stories grouped into units, in path order), `PLANS` and `buildPlan`. Core strings aren't curled by the build, so write curly apostrophes (’) there.
 
 ## Study content (`src/studies.mjs`)
 

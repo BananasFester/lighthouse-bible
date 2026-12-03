@@ -187,11 +187,22 @@ const firstName = x => String(x && x.name || "").trim().split(/\s+/)[0];
 const avatar = (x, cls) => `<span class="av${cls ? " " + cls : ""}" style="--av:${AV[(x && x.color) || 0] || AV[0]}" aria-hidden="true">${esc((Array.from(String(x && x.name || "?").trim())[0] || "?").toUpperCase())}</span>`;
 function personLine(x) {
   const a = ageOf(x);
-  if (a == null) return x.main ? "Owner of this Lighthouse" : "";
+  if (a == null) return x.main ? "Main profile" : "";
   return "Age " + a + (a <= 12 ? " · Kid" : a < 18 ? " · Teen" : "");
 }
+// Kids get four simple tabs; everyone else gets the full set.
+let TABS0 = "";
+const KID_TABS = `<a href="#home" data-tab="home"><svg class="i" aria-hidden="true"><use href="#i-map"/></svg>Path</a>
+  <a href="#verses" data-tab="verses"><svg class="i" aria-hidden="true"><use href="#i-anchor"/></svg>Verses</a>
+  <a href="#bible" data-tab="bible"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg>Bible</a>
+  <a href="#me" data-tab="me"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg>Me</a>`;
 function applyPerson() {
-  root.classList.toggle("kid", !!kidAge());
+  const kid = !!kidAge(), tabs = $("#tabs");
+  root.classList.toggle("kid", kid);
+  if (!TABS0) TABS0 = tabs.innerHTML;
+  tabs.innerHTML = kid ? TABS0.slice(0, TABS0.indexOf("<a ")) + KID_TABS : TABS0;
+  tabs.classList.toggle("k4", kid);
+  if (!kid) L = null;
   askUI();
 }
 function startPeople() {
@@ -210,7 +221,7 @@ function setPerson(id) {
     if ($("#layer").firstChild) closeSheet(true);
     if (Player.on) Player.stop();
     Store.load(nsOf(x)); if (Store.confirmed) Store.upload();
-    MEM = null; R.plan = null;
+    MEM = null; R.plan = null; L = null;
     Object.assign(UI, { lvl: kidAge() ? 1 : 0, topic: "", sq: "", nq: "", hlc: 0, jtab: "a" }); saveUI();
   }
   applyPerson();
@@ -458,13 +469,13 @@ function viewFor(h) {
   if (h === "studies") return vStudies();
   if (h === "studies-new") return vBuilder();
   if ((m = h.match(/^studies-l([1-4])$/))) { UI.lvl = +m[1]; saveUI(); return vStudies(); }
-  if (h === "stories") return vStories();
-  if ((m = h.match(/^story-(.+)$/))) return vStory(m[1]);
+  if ((m = h.match(/^learn-(.+)$/))) return vLesson(m[1]);
+  if (h === "verses") return kidAge() ? vKidVerses() : vMeSub("memory");
   if ((m = h.match(/^study-(.+)-s(\d+)$/))) return vSession(m[1], +m[2] - 1);
   if ((m = h.match(/^study-(.+)$/))) return vStudy(m[1]);
   if (h === "plans") return vPlans();
   if ((m = h.match(/^plan-(.+)$/))) return vPlan(m[1]);
-  if (h === "me") return vMe();
+  if (h === "me") return kidAge() ? vKidMe() : vMe();
   if ((m = h.match(/^me-(\w+)$/))) return vMeSub(m[1]);
   if (h === "search") return vSearch();
   return kidAge() ? vKidHome() : vHome();
@@ -477,6 +488,7 @@ function paintCurrent(keep) {
   const v = ME.picking ? vWho() : viewFor(h);
   curView = v;
   document.body.classList.toggle("picking", ME.picking);
+  document.body.classList.toggle("lesson", !!v.lesson);
   $("#top").innerHTML = `<div class="topin">${v.top || ""}</div>`;
   $("#view").innerHTML = v.body || "";
   const tab = v.tab || "home";
@@ -626,7 +638,7 @@ const lvArt = (n, cls) => `<svg class="lvart${cls ? " " + cls : ""}" viewBox="0 
 function votdRef(list) { list = list || VOTD; const d = new Date(); const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 864e5); return list[(doy + d.getFullYear() * 7) % list.length]; }
 const greeting = () => { const hr = new Date().getHours(); return hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening"; };
 // The avatar in the top bar switches who is reading.
-const whoBtn = () => ME.p ? `<button class="tb who-tb" data-act="who-open" aria-label="${esc(ME.p.name)} is reading. Switch person">${avatar(ME.p, "sm")}</button>` : "";
+const whoBtn = () => ME.p ? `<button class="tb who-tb" data-act="who-open" aria-label="${esc(ME.p.name)} is reading. Switch person">${avatar(ME.p, "sm")}<span class="wn">${esc(firstName(ME.p))}</span>${ico("down", "sm")}</button>` : "";
 function weekHTML(note) {
   const days = new Set(Store.get("prog").days), wk = [];
   for (let i = 6; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); wk.push({ k: dayKey(d), l: d.toLocaleDateString(undefined, { weekday: "narrow" }), t: i === 0 }); }
@@ -696,92 +708,232 @@ function vHome() {
 }
 
 // ================= views: kids =================
-// Kids 12 and under get their own home: the story path, a short verse to hear and simple studies.
+// Kids 12 and under get a simpler app that plays like a learning game: a path of Bible stories to light up
+// one by one. Each story is a short lesson (read or listen, tap the answer, fill in and build the verse, pray)
+// that earns up to three stars, and reading on more days grows the streak.
 const storyById = id => STORIES.find(x => x.id === id);
-const storiesDone = () => { const sto = Store.get("prog").sto || {}; return STORIES.filter(x => sto[x.id]).length; };
-function storyCard(x, i, big) {
-  const done = (Store.get("prog").sto || {})[x.id];
-  return `<a class="card story${big ? " next" : ""}${done ? " done" : ""}" href="#story-${x.id}"><span class="snum" aria-hidden="true">${done ? ico("check", "sm") : i + 1}</span>
-    <span class="grow">${big ? `<span class="lvtag lv1">Story ${i + 1} of ${STORIES.length}</span>` : ""}<b>${esc(x.t)}</b>${big ? `<span class="tease">${esc(x.tease)}</span>` : `<span class="small muted">${esc(formatRef(x.ref))}</span>`}</span>${big ? "" : ico("right", "sm")}</a>`;
-}
+const stoOf = id => { const v = (Store.get("prog").sto || {})[id]; return !v ? null : typeof v === "number" ? { ts: v, s: 3 } : v; };
+const storiesDone = () => STORIES.filter(x => stoOf(x.id)).length;
+const nextStory = () => STORIES.find(x => !stoOf(x.id)) || null;
+const kidStars = () => STORIES.reduce((a, x) => a + ((stoOf(x.id) || {}).s || 0), 0) + (+Store.get("prog").vst || 0);
+const unitOf = id => UNITS.find(u => u.ids.includes(id));
+const starRow = (n, cls) => `<span class="${cls || "nst"}" aria-label="${n} of 3 stars">${[1, 2, 3].map(k => ico("star", k <= n ? "on" : "")).join("")}</span>`;
+const kidTop = () => `${whoBtn()}<span class="spacer"></span><span class="kstat fl" title="Day streak">${ico("flame")}<b>${streak()}</b><span class="sr"> day streak</span></span><span class="kstat st" title="Stars">${ico("star")}<b>${kidStars()}</b><span class="sr"> stars</span></span>`;
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
 function vKidHome() {
-  const p = Store.get("prefs"), sto = Store.get("prog").sto || {};
-  const vr = votdRef(KID_VOTD), st = streak(), n = storiesDone();
-  const ni = STORIES.findIndex(x => !sto[x.id]);
-  const kids = (STUDIES || []).filter(s => s.level === 1);
-  const pg = id => (Store.get("prog").st[id] || { done: [] }).done.length;
+  const nx = nextStory(), ni = nx ? STORIES.indexOf(nx) : -1;
+  let i = 0, path = "";
+  UNITS.forEach((u, ui) => {
+    const done = u.ids.filter(id => stoOf(id)).length;
+    path += `<div class="unit" style="--uc:${u.c}"><span class="grow"><span class="ut">Unit ${ui + 1}</span><b>${esc(u.t)}</b></span><span class="uct">${done === u.ids.length ? ico("check", "sm") : done + " of " + u.ids.length}</span></div><div class="path">`;
+    for (const id of u.ids) {
+      const x = storyById(id), st = stoOf(id), cur = nx && nx.id === id, lock = !st && !cur;
+      path += `<div class="stop${cur ? " cur" : ""}" style="--x:${Math.round(Math.sin(i * 0.95) * 64)}px">${cur ? `<span class="bub">${i ? "Next" : "Start"}</span>` : ""}
+        <button class="node${st ? " done" : ""}${cur ? " cur" : ""}${lock ? " lock" : ""}" style="--uc:${st ? "#f2b33d" : u.c}" data-act="node" data-id="${id}" aria-label="Story ${i + 1}: ${esc(x.t)}${st ? ", done" : lock ? ", locked" : ""}">${st ? ico("check") : lock ? ico("lock") : ico("star")}</button>
+        ${st ? starRow(st.s) : cur ? `<span class="nlab">${esc(x.t)}</span>` : ""}</div>`;
+      i++;
+    }
+    path += `</div>`;
+  });
   const body = `
-  <section class="hero" aria-label="Welcome">${HERO}
-    <div class="hero-txt"><div class="d">${esc(new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }))}</div><h2>Hi, ${esc(firstName(ME.p))}!</h2><p>Jesus is the light<br>of the world.</p><a href="#read-jhn-8-12">John 8:12</a></div>
+  <section class="hero khero" aria-label="Welcome">${HERO}
+    <div class="hero-txt"><h2>Hi, ${esc(firstName(ME.p))}!</h2><p>${nx ? "Let's light up<br>the path!" : "You lit up<br>the whole path!"}</p></div>
     <svg class="hero-edge" viewBox="0 0 400 22" preserveAspectRatio="none" aria-hidden="true"><path d="M0 14 C 50 4 110 22 190 12 S 330 2 400 12 V22 H0 Z" style="fill:var(--bg)"/></svg>
   </section>
-  <section class="card votd kidv" aria-label="Today's verse">
-    <div class="row"><span class="lbl grow">${ico("lantern", "sm")}Today's verse</span>${st ? `<span class="streak">${ico("flame", "sm")}${st}-day streak</span>` : ""}</div>
-    <blockquote id="votd-t"><span class="skel" style="display:block;width:92%;height:.9em;margin:.3em 0"></span><span class="skel" style="display:block;width:70%;height:.9em"></span></blockquote>
-    <cite>${esc(formatRef(vr))}</cite>
-    <div class="acts">
-      <button class="btn listen-only" data-act="say-ref" data-ref="${vr}">${ico("headphones", "sm")}Listen</button>
-      <button class="btn sec" data-act="memorize" data-ref="${vr}">${ico("anchor", "sm")}Learn it by heart</button>
-      <button class="ibtn" data-act="img-ref" data-ref="${vr}" aria-label="Make a picture">${ico("image")}</button>
-    </div>
-  </section>
-  <div class="h-sec"><span>Your Bible story path</span><a href="#stories">All stories</a></div>
-  ${ni >= 0 ? storyCard(STORIES[ni], ni, true) : `<div class="card story next done"><span class="snum">${ico("check", "sm")}</span><span class="grow"><b>You read every story!</b><span class="tease">What an adventure. You can read them again any time, or try a study below.</span></span></div>`}
-  <div class="trail" role="img" aria-label="${n} of ${STORIES.length} stories read">${STORIES.map((x, i) => `<i class="${sto[x.id] ? "on" : ""}${i === ni ? " now" : ""}"></i>`).join("")}</div>
-  <p class="small muted" style="margin:6px 4px 0">${n ? plural(n, "story", "stories") + " read. Keep going!" : "Read the stories in order, from the very beginning to Jesus and beyond."}</p>
-  ${weekHTML("Read a story, finish a study or practice a verse to fill in a day.")}
-  ${kids.length ? `<div class="h-sec"><span>Studies for you</span><a href="#studies-l1">See all</a></div>
-  <div class="list">${kids.map(s => `<a class="card scard lv1" href="#study-${esc(s.id)}"><div class="srow">${lvArt(1)}<div class="grow"><h3 class="h-lg">${esc(s.title)}</h3><p>${esc(s.summary)}</p><div class="meta"><span>${plural(s.sessions.length, "session")}</span>${pg(s.id) ? `<span class="tag gold">${pg(s.id) === s.sessions.length ? "Completed" : pg(s.id) + " of " + s.sessions.length + " done"}</span>` : ""}</div></div></div></a>`).join("")}</div>` : ""}
-  <div class="h-sec">More to do</div>
-  <div class="tiles">
-    <a class="tile" href="#me-journal">${ico("lantern")}<b>My prayers</b><span>Things to talk to God about</span></a>
-    <a class="tile" href="#me-memory">${ico("anchor")}<b>Memory verses</b><span>Learn God's words by heart</span></a>
-    <a class="tile" href="#bible">${ico("book")}<b>Read the Bible</b><span>Any book, any chapter</span></a>
-    <a class="tile ask-only" href="#home" data-act="kid-ask" data-ref="${vr}">${ico("sparkle")}<b>Ask a question</b><span>About today's verse</span></a>
-  </div>`;
+  ${nx ? `<div class="card upnext" style="--uc:${unitOf(nx.id).c}"><span class="ut">Story ${ni + 1} of ${STORIES.length}</span><b>${esc(nx.t)}</b><p>${esc(nx.tease)}</p>
+    <button class="btn gilt big block" data-act="learn" data-id="${nx.id}">${ico("play", "sm")}${ni ? "Start story " + (ni + 1) : "Start your first story"}</button></div>`
+    : `<div class="card upnext"><b>Every story is done!</b><p>Tap any lamp on the path to play a story again and collect all three stars.</p></div>`}
+  ${path}
+  <p class="pathend">${ico("lantern")}<br>The end of the path, for now.</p>`;
+  return { tab: "home", restore: true, top: kidTop(), body };
+}
+function sheetNode(id) {
+  const x = storyById(id), st = stoOf(id), nx = nextStory(), u = unitOf(id);
+  if (!st && (!nx || nx.id !== id)) { toast("Finish the story before this one to unlock it"); return; }
+  openSheet({
+    title: "Story " + (STORIES.indexOf(x) + 1) + " of " + STORIES.length,
+    body: `<div class="ncard" style="--uc:${u.c}"><span class="ut">${esc(u.t)}</span><b>${esc(x.t)}</b><p>${esc(x.tease)}</p>${st ? starRow(st.s, "nst big") : ""}</div>`,
+    foot: `<button class="btn gilt big block" data-act="learn" data-id="${id}">${ico("play", "sm")}${st ? "Play again" : "Start"}</button>`
+  });
+}
+
+// ---- lessons ----
+let L = null;
+const STOPW = new Set("the and that with this from have will your they them were said when then into unto shall which what there their about would before after because upon also been come came went thee thou thy whom his her him our you are was for not but all who".split(" "));
+const bare = w => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+// Two games from one verse: pick the missing word, then build the end of the verse from word tiles.
+function verseGames(text, ref, age) {
+  const steps = [], words = text.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  const cands = []; for (const w of words.map(bare)) if (w.length >= 4 && !STOPW.has(w.toLowerCase()) && !cands.some(c => c.toLowerCase() === w.toLowerCase())) cands.push(w);
+  if (cands.length) {
+    const ans = cands.slice().sort((a, b) => b.length - a.length)[0];
+    const wrong = shuffle(cands.filter(w => w !== ans)).slice(0, 2);
+    for (const w of ["light", "water", "heart", "bread", "mountain", "garden"]) if (wrong.length < 2 && w !== ans.toLowerCase() && !wrong.some(x => x.toLowerCase() === w)) wrong.push(w);
+    steps.push({ k: "blank", ref, words, at: words.findIndex(w => bare(w) === ans), ans, opts: shuffle([ans, ...wrong]) });
+  }
+  if (age >= 6 && words.length >= 3) {
+    const n = Math.min(words.length, age < 9 ? 5 : 8), target = words.slice(-n);
+    steps.push({ k: "build", ref, given: words.slice(0, words.length - n), target, bank: shuffle(target.map((w, o) => ({ w, o }))) });
+  }
+  return steps;
+}
+async function lessonSteps(x) {
+  const tr = Store.get("prefs").tr, age = kidAge() || 9;
+  const [r, k] = await Promise.all([refText(tr, x.ref), refText(tr, x.key)]);
+  const chunks = []; let cur = [], n = 0;
+  for (const v of r.verses) {
+    const t = (v.t || "").replace(/\n/g, " "); if (!t) continue;
+    if (cur.length && (n + t.length > 430 || cur.length >= 4)) { chunks.push(cur); cur = []; n = 0; }
+    cur.push({ c: v.c, v: v.v, t }); n += t.length;
+  }
+  if (cur.length) chunks.push(cur);
+  return [...chunks.map((vs, j) => ({ k: "read", vs, j, n: chunks.length })),
+    ...x.quiz.map(q => ({ k: "mc", q: q[0], ans: q[1], opts: shuffle(q.slice(1)) })),
+    ...verseGames(k.text, x.key, age), { k: "pray" }];
+}
+function newLesson(o) { return Object.assign({ i: 0, miss: 0, pick: [], wrong: [], state: "", steps: null, result: null }, o); }
+function startStory(id) {
+  const x = storyById(id); if (!x) return;
+  L = newLesson({ id, x, kind: "story" });
+  lessonSteps(x).then(st => { if (L && L.id === id) { L.steps = st; paintCurrent(true); } })
+    .catch(() => { if (L && L.id === id) { L.err = true; paintCurrent(true); } });
+}
+async function practiceVerse(r) {
+  const tr = Store.get("prefs").tr;
+  let t; try { t = await refText(tr, r); } catch (e) { toast("Couldn't load the verse. Check your connection."); return; }
+  const steps = verseGames(t.text, r, Math.max(6, kidAge() || 9));
+  if (!steps.length) return;
+  L = newLesson({ id: "verse", kind: "verse", ref: r, steps });
+  go("#learn-verse");
+}
+function stopSpeak() { if (CAP.tts) { try { CAP.tts.stop(); } catch (e) {} } if (window.speechSynthesis) speechSynthesis.cancel(); }
+function speak(text) {
+  if (Player.on) Player.stop();
+  stopSpeak();
+  const web = () => { if (!window.speechSynthesis) return; const u = new SpeechSynthesisUtterance(text); u.lang = "en-US"; u.rate = 0.95; speechSynthesis.speak(u); };
+  if (CAP.tts) Promise.resolve(CAP.tts.speak([{ text, id: "les" }])).catch(e => { if (!e || (e.code !== "viewer_stopped" && e.code !== "cancelled")) web(); });
+  else web();
+}
+// Short, soft sounds for right answers, misses and a finished lesson (kids can turn them off under Me).
+let AC = null;
+function sound(kind) {
+  if (Store.get("prefs").snd === false) return;
+  try { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === "suspended") AC.resume(); } catch (e) { return; }
+  const notes = kind === "ok" ? [660, 880] : kind === "win" ? [523, 659, 784, 1047] : [247, 208];
+  notes.forEach((f, i) => {
+    const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime + i * 0.11;
+    o.type = kind === "no" ? "triangle" : "sine"; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(kind === "no" ? 0.07 : 0.11, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+    o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + 0.26);
+  });
+}
+const lesHome = () => L && L.kind === "verse" ? "#verses" : "#home";
+function vLesson(id) {
+  if (!L || L.id !== id) {
+    if (id !== "verse" && storyById(id)) startStory(id);
+    else { setTimeout(() => location.replace("#home"), 0); return { tab: "home", lesson: true, body: "" }; }
+  }
+  const s = L.steps && L.steps[L.i], n = L.steps ? L.steps.length : 1, pct = L.result ? 100 : Math.round(L.i / n * 100);
+  const head = `<div class="les-top"><button class="ibtn" data-act="les-quit" aria-label="Leave">${ico("x")}</button><div class="lbar" role="progressbar" aria-label="Lesson progress" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div></div>`;
+  let inner = "", foot = "";
+  const next = (label, cls) => `<button class="btn big block ${cls || "gilt"}" data-act="les-next">${label}</button>`;
+  const sayBtn = (act, label) => `<button class="say" data-act="${act}" aria-label="${label || "Listen"}">${ico("volume")}</button>`;
+  if (L.err) { inner = `<div class="empty">${ico("info")}<p>Couldn't load the story. Check your connection and try again.</p></div>`; foot = `<button class="btn big block sec" data-act="les-quit">Back</button>`; }
+  else if (!L.steps) inner = `<div class="les-load"><span class="thinking">Getting the story ready...</span></div>`;
+  else if (L.result) {
+    const r = L.result, cf = ["#ffcd57", "#e8705a", "#3fa796", "#4285c4", "#d9628f", "#8a6fd1"];
+    inner = `<div class="confetti" aria-hidden="true">${Array.from({ length: 30 }, (_, j) => `<i style="left:${(j * 37) % 100}%;background:${cf[j % cf.length]};animation-delay:${((j * 7) % 10) / 10}s;animation-duration:${2.2 + (j % 5) * 0.35}s"></i>`).join("")}</div>
+      <div class="win"><div class="winstars">${[1, 2, 3].map(k => `<span class="${k <= r.s ? "on" : ""}" style="animation-delay:${k * 0.18}s">${ico("star")}</span>`).join("")}</div>
+      <h2>${r.s === 3 ? "Perfect!" : r.s === 2 ? "Great job!" : "You did it!"}</h2>
+      <p>${L.kind === "verse" ? "You practiced " + esc(formatRef(L.ref)) + "." : "You finished " + esc(L.x.t) + "."}</p>
+      <div class="winrow">${r.gain ? `<div class="wbox st">${ico("star")}<b>+${r.gain}</b><span>${r.gain === 1 ? "star" : "stars"}</span></div>` : ""}<div class="wbox fl">${ico("flame")}<b>${r.streak}</b><span>day streak</span></div></div>
+      ${r.added ? `<p class="small muted">${esc(formatRef(r.added))} is in your verses now. Practice it under Verses.</p>` : ""}</div>`;
+    foot = `<button class="btn big block gilt" data-act="les-done">Continue</button>`;
+  } else if (s.k === "read") {
+    inner = `${s.j === 0 ? `<p class="les-k">${esc(unitOf(L.id).t)}</p><h2 class="les-h">${esc(L.x.t)}</h2>` : `<p class="les-k">Keep reading</p>`}
+      <div class="les-read text" style="--fs:${Math.max(20, Store.get("prefs").fs)}px">${s.vs.map(v => `<sup class="vn">${v.v}</sup>${esc(v.t)}`).join(" ")}</div>
+      <button class="btn sec lsn listen-only" data-act="les-say">${ico("volume", "sm")}Listen</button>
+      <p class="tiny faint" style="margin-top:12px">${esc(formatRef(BOOKS[parseRef(L.x.ref)[0].b][0] + " " + s.vs[0].c + ":" + s.vs[0].v + "-" + s.vs[s.vs.length - 1].v))} · ${Store.get("prefs").tr}</p>`;
+    foot = next("Continue");
+  } else if (s.k === "mc" || s.k === "blank") {
+    inner = s.k === "mc" ? `<p class="les-k">Tap the answer</p><h2 class="les-q">${esc(s.q)}${sayBtn("les-sayq", "Read the question aloud")}</h2>`
+      : `<p class="les-k">Pick the missing word</p><blockquote class="les-v">${s.words.map((w, j) => j === s.at ? esc(w).replace(s.ans, `<span class="gap">${L.state === "ok" ? esc(s.ans) : "&nbsp;"}</span>`) : esc(w)).join(" ")}</blockquote><cite class="les-c">${esc(formatRef(s.ref))}</cite>`;
+    inner += `<div class="opts${s.k === "blank" ? " three" : ""}">${s.opts.map((o, j) => { const no = L.wrong.includes(j), ok = L.state === "ok" && o === s.ans; return `<button class="ob${no ? " no" : ""}${ok ? " ok" : ""}${no && L.flash === j ? " shake" : ""}" data-act="les-pick" data-j="${j}"${no || L.state === "ok" ? " disabled" : ""}>${esc(o)}</button>`; }).join("")}</div>`;
+  } else if (s.k === "build") {
+    inner = `<p class="les-k">Build the verse</p><cite class="les-c">${esc(formatRef(s.ref))}</cite>
+      <p class="les-given">${esc(s.given.join(" "))}${s.given.length ? " ..." : ""}</p>
+      <div class="wans${L.flash === "b" ? " shake" : ""}${L.state === "ok" ? " ok" : ""}">${L.pick.map((b, p) => `<button class="wt" data-act="les-unpick" data-p="${p}"${L.state === "ok" ? " disabled" : ""}>${esc(s.bank[b].w)}</button>`).join("") || `<span class="wph">Tap the words in order</span>`}</div>
+      <div class="wbank">${s.bank.map((t, b) => `<button class="wt${L.pick.includes(b) ? " used" : ""}" data-act="les-tile" data-b="${b}" data-o="${t.o}"${L.pick.includes(b) || L.state === "ok" ? " disabled" : ""}>${esc(t.w)}</button>`).join("")}</div>`;
+    if (L.state !== "ok") foot = `<button class="btn big block gilt" data-act="les-check"${L.pick.length === s.bank.length ? "" : " disabled"}>Check</button>`;
+  } else if (s.k === "pray") {
+    inner = `<p class="les-k">Wonder and pray</p>
+      <div class="card wonder">${ico("bulb")}<div><b>Wonder</b><p>${esc(L.x.q)}</p><span class="small muted">Talk about it with your family.</span></div>${sayBtn("les-sayw")}</div>
+      <div class="card wonder">${ico("heart")}<div><b>Pray</b><p>${esc(L.x.pray)}</p></div>${sayBtn("les-sayp")}</div>`;
+    foot = next("Amen!");
+  }
+  if (s && (s.k === "mc" || s.k === "blank" || s.k === "build") && !L.result) {
+    if (L.state === "ok") foot = `<div class="fb ok" role="status">${ico("check")}<b>${["Great job!", "That's right!", "Well done!", "You got it!"][L.i % 4]}</b></div>${next("Continue", "okb")}`;
+    else if (L.flash != null) foot = `<div class="fb no" role="status"><b>Not quite. Try again!</b></div>` + foot;
+  }
+  return { tab: "home", lesson: true, body: `${head}<div class="les">${inner}</div>${foot ? `<div class="les-foot"><div>${foot}</div></div>` : ""}` };
+}
+function lessonNext() {
+  stopSpeak();
+  L.i++; Object.assign(L, { pick: [], wrong: [], state: "", flash: null });
+  if (L.i >= L.steps.length) finishLesson(); else paintCurrent(true);
+  window.scrollTo(0, 0);
+}
+function finishLesson() {
+  const pr = Store.get("prog"), s = L.miss === 0 ? 3 : L.miss <= 2 ? 2 : 1;
+  let gain = 1, added = null;
+  if (L.kind === "verse") {
+    pr.vst = (+pr.vst || 0) + 1;
+    const m = Store.get("memory"), it = m.items.find(x => x.r === L.ref), gaps = [0, 1, 3, 7, 14, 30];
+    if (it) { if (!L.miss) it.box = Math.min(5, it.box + 1); it.due = addDays(dayKey(), L.miss ? 1 : gaps[it.box]); Store.save("memory"); }
+  } else {
+    pr.sto = pr.sto || {};
+    const prev = stoOf(L.id);
+    gain = Math.max(0, s - (prev ? prev.s : 0));
+    pr.sto[L.id] = { ts: Date.now(), s: Math.max(s, prev ? prev.s : 0) };
+    const m = Store.get("memory");
+    if (!m.items.some(x => x.r === L.x.key)) { m.items.push({ r: L.x.key, ts: Date.now(), box: 0, due: addDays(dayKey(), 1) }); Store.save("memory"); added = L.x.key; }
+  }
+  addDay(pr); Store.save("prog");
+  L.result = { s, gain, added, streak: streak() };
+  sound("win");
+  paintCurrent(true);
+}
+
+function vKidVerses() {
+  const m = Store.get("memory"), today = dayKey();
+  const items = m.items.slice().sort((a, b) => a.due < b.due ? -1 : a.due > b.due ? 1 : 0);
   return {
-    tab: "home", restore: true,
-    top: `<span class="brand">${MARK}Lighthouse</span><a class="tb" href="#me-prefs" aria-label="Preferences">${ico("sliders")}</a>${whoBtn()}`,
-    body,
-    mount() {
-      refText(p.tr, vr).then(r => { const el = $("#votd-t"); if (el) el.textContent = r.text; })
-        .catch(() => { const el = $("#votd-t"); if (el) el.textContent = "Couldn't load the verse. Check your connection."; });
-    }
+    tab: "verses", restore: true, top: kidTop(), mount: fillTexts,
+    body: `<h2 class="kh">My verses</h2><p class="muted" style="margin:0 2px 14px">Hide God's words in your heart. Each story adds its verse here. Build it word by word to practice.</p>
+      ${items.length ? `<div class="list">${items.map(x => { const due = x.due <= today; return `<div class="card kverse${due ? " due" : ""}"><div class="row"><b class="grow">${esc(formatRef(x.r))}</b>${due ? `<span class="tag gold">Ready!</span>` : starRow(Math.min(3, Math.ceil(x.box / 2)), "nst")}</div>
+          <p class="tx" data-fillref="${esc(x.r)}"></p><button class="btn${due ? " gilt" : " sec"}" data-act="kv-practice" data-r="${esc(x.r)}">${ico("play", "sm")}Practice</button></div>`; }).join("")}</div>`
+        : `<div class="empty">${ico("anchor")}<p>Finish a story on your path and its verse will show up here.</p><a class="btn" href="#home">Go to my path</a></div>`}`
   };
 }
-function vStories() {
-  const ot = STORIES.filter(x => BOOK_INDEX[x.ref.split(" ")[0]] < 39), n = storiesDone();
-  const list = arr => `<div class="list">${arr.map(x => storyCard(x, STORIES.indexOf(x))).join("")}</div>`;
+function vKidMe() {
+  const p = Store.get("prefs"), a = ageOf(ME.p);
   return {
-    tab: "home", restore: true, top: `${backBtn("#home", "Back to home")}<h1>Bible stories</h1>`,
-    body: `<p class="muted" style="margin:2px 2px 12px">The big story of the Bible, one story at a time. Read or listen, wonder about it, then pray. ${n ? plural(n, "story", "stories") + " read so far." : ""}</p>
-      <div class="bar"><i style="width:${Math.round(n / STORIES.length * 100)}%"></i></div>
-      <div class="h-sec">God's people</div>${list(ot)}
-      <div class="h-sec">Jesus and his church</div>${list(STORIES.filter(x => !ot.includes(x)))}`
-  };
-}
-function vStory(id) {
-  const x = storyById(id), i = STORIES.indexOf(x);
-  if (!x) return { tab: "home", top: `${backBtn("#stories")}<h1>Story</h1>`, body: `<div class="empty"><p>That story wasn't found.</p><a class="btn" href="#stories">All stories</a></div>` };
-  const p = Store.get("prefs"), done = (Store.get("prog").sto || {})[id], nx = STORIES[i + 1];
-  const blk = (ic, title, inner) => `<section class="blk"><h3>${ico(ic)}${title}</h3>${inner}</section>`;
-  return {
-    tab: "home",
-    top: `${backBtn("#stories", "Back to stories")}<h1>Story ${i + 1} of ${STORIES.length}</h1><button class="tb listen-only" data-act="say-ref" data-ref="${esc(x.ref)}" aria-label="Listen to the story">${ico("headphones")}</button>`,
-    body: `<span class="lvtag lv1">${meter(1)}Bible story</span>
-      <h2 class="h-xl">${esc(x.t)}</h2>
-      <p class="kid-tease">${esc(x.tease)}</p>
-      <div class="row wrap" style="gap:8px"><a class="tag gold" href="${hashForRef(x.ref)}">${esc(formatRef(x.ref))}</a><button class="btn listen-only" data-act="say-ref" data-ref="${esc(x.ref)}">${ico("headphones", "sm")}Listen to the story</button></div>
-      ${blk("book", "Read", `<div class="passage" id="psg"><div class="text${p.font === "sans" ? " sans" : ""}" style="--fs:${Math.max(19, p.fs)}px;--lh:${Math.max(1.7, p.lh)}"><span class="skel" style="display:block;margin:.4em 0"></span><span class="skel" style="display:block;width:80%"></span></div></div>`)}
-      ${blk("bulb", "Wonder", `<p class="kids">${esc(x.q)}</p>`)}
-      ${blk("heart", "Pray", `<p class="note-box">${esc(x.pray)}</p>`)}
-      ${done ? `<div class="cheer card">${ico("check", "lg")}<div><b>You read this story!</b><br><span class="small muted">${esc(fmtDate(done))}</span></div></div>` : ""}
-      <div class="donebar">${done ? "" : `<button class="btn gilt" data-act="story-done" data-id="${esc(id)}">${ico("check", "sm")}I read it!</button>`}
-        ${nx ? `<a class="btn${done ? "" : " sec"}" href="#story-${nx.id}">Next story${ico("right", "sm")}</a>` : `<a class="btn sec" href="#stories">All stories</a>`}</div>`,
-    mount() {
-      passageHTML(p.tr, x.ref).then(h => { const el = $("#psg"); if (el) el.firstElementChild.innerHTML = h; })
-        .catch(() => { const el = $("#psg"); if (el) el.innerHTML = '<p class="muted">Couldn\'t load the story. Check your connection.</p>'; });
-    }
+    tab: "me", restore: true, top: kidTop(),
+    body: `<div class="kprof">${avatar(ME.p, "lg")}<h2>${esc(ME.p.name)}</h2>${a != null ? `<span class="muted">Age ${a}</span>` : ""}</div>
+      <div class="kstats"><div class="fl">${ico("flame")}<b>${streak()}</b><span>Day streak</span></div><div class="st">${ico("star")}<b>${kidStars()}</b><span>Stars</span></div><div>${ico("check")}<b>${storiesDone()}</b><span>Stories</span></div></div>
+      <div class="h-sec">Badges</div>
+      <div class="badges">${UNITS.map((u, ui) => { const on = u.ids.every(id => stoOf(id)); return `<div class="badge${on ? " on" : ""}" style="--uc:${u.c}"><span>${on ? ico("star") : ico("lock", "sm")}</span><b>${esc(u.t)}</b><small>Unit ${ui + 1}</small></div>`; }).join("")}</div>
+      <div class="h-sec">More</div>
+      <nav class="menu">
+        <a href="#me-journal">${ico("lantern")}<span>My prayers</span><span class="ct">${ico("right", "sm")}</span></a>
+        <a href="#bible">${ico("book")}<span>Read the Bible</span><span class="ct">${ico("right", "sm")}</span></a>
+        <a href="#me-prefs">${ico("aa")}<span>Text size</span><span class="ct">${p.fs}px${ico("right", "sm")}</span></a>
+        <label class="toggle" style="padding:6px 16px;border-top:1px solid var(--line)"><span style="display:flex;align-items:center;gap:14px;font-weight:700">${ico("volume")}Sounds</span><input type="checkbox" id="snd"${p.snd === false ? "" : " checked"}></label>
+      </nav>
+      <button class="btn sec big block" data-act="who-open" style="margin-top:18px">${ico("users", "sm")}Switch person</button>
+      <p style="text-align:center;margin:10px 0 0"><a class="link small" href="#me-family">Family settings for grown-ups</a></p>`,
+    mount() { const c = $("#snd"); if (c) c.addEventListener("change", () => { p.snd = c.checked; Store.save("prefs"); if (c.checked) sound("ok"); }); }
   };
 }
 
@@ -1351,11 +1503,11 @@ function vMeSub(kind) {
     const list = people();
     return {
       tab: "me", top: top("Family"),
-      body: list.length ? `<p class="muted" style="margin:2px 2px 14px">Each person has their own notes, highlights, progress, prayers and memory verses. Lighthouse asks who's reading each time it opens. Kids 12 and under get a home made for them, with Bible stories and read aloud.</p>
-        <div class="list">${list.map(x => `<div class="card person"><div class="row">${avatar(x)}<span class="grow"><b>${esc(x.name)}</b>${ME.p && ME.p.id === x.id ? ` <span class="tag gold">Reading now</span>` : ""}<br><span class="small muted">${esc(personLine(x))}</span></span>
-          ${ME.p && ME.p.id === x.id ? "" : `<button class="btn sec" data-act="who-pick" data-id="${esc(x.id)}">Switch</button>`}<button class="ibtn" data-act="pf-edit" data-id="${esc(x.id)}" aria-label="Edit ${esc(x.name)}">${ico("note", "sm")}</button></div></div>`).join("")}</div>
+      body: list.length ? `<p class="muted" style="margin:2px 2px 14px">Each person has their own notes, highlights, progress, prayers and memory verses. Lighthouse asks who's reading each time it opens. Kids 12 and under get their own path of Bible stories to play, with read aloud, stars and simple word games.</p>
+        <div class="list">${list.map(x => { const now = ME.p && ME.p.id === x.id; return `<div class="card person"><div class="row">${avatar(x)}<span class="grow"><b>${esc(x.name)}</b>${now ? ` <span class="tag gold">Reading now</span>` : ""}<br><span class="small muted">${esc(personLine(x))}</span></span></div>
+          <div class="pacts">${now ? "" : `<button class="btn" data-act="who-pick" data-id="${esc(x.id)}" aria-label="Switch to ${esc(x.name)}">${ico("users", "sm")}Switch</button>`}<button class="btn sec" data-act="pf-edit" data-id="${esc(x.id)}" aria-label="Edit ${esc(x.name)}">${ico("note", "sm")}Edit</button>${x.main ? "" : `<button class="btn ghost" data-act="pf-del" data-id="${esc(x.id)}" aria-label="Remove ${esc(x.name)}" style="color:#b3263a">${ico("trash", "sm")}Remove</button>`}</div></div>`; }).join("")}</div>
         <button class="btn block" data-act="who-add" style="margin-top:14px">${ico("plus", "sm")}Add someone</button>
-        <p class="small muted" style="margin:16px 4px 0">Studies made with Claude are shared by everyone. Profiles keep each person's things tidy, but they aren't locked: anyone using this device can open any profile.</p>`
+        <p class="small muted" style="margin:16px 4px 0">${esc(firstName(list.find(x => x.main) || list[0]))} is the main profile, which keeps everything saved before profiles were set up, so it can't be removed. Studies made with Claude are shared by everyone. Profiles keep each person's things tidy, but they aren't locked: anyone using this device can open any profile.</p>`
         : `<div class="empty">${ico("users")}<p>Reading with your family? Give each person their own place in Lighthouse: their own notes, highlights and progress. Kids get a home made just for them, with Bible stories they can read or listen to.</p><button class="btn" data-act="who-add">${ico("plus", "sm")}Set up family profiles</button></div>`
     };
   }
@@ -1811,13 +1963,37 @@ const ACTS = {
   "pf-color": el => { PF.color = +el.dataset.i; $$("[data-act=pf-color]").forEach(b => b.setAttribute("aria-pressed", b === el)); },
   "pf-save": el => savePerson(el.dataset.id),
   "pf-del": el => removePerson(el.dataset.id),
-  "story-done": el => {
-    const id = el.dataset.id, pr = Store.get("prog"); pr.sto = pr.sto || {};
-    if (!pr.sto[id]) { pr.sto[id] = Date.now(); addDay(pr); Store.save("prog"); }
-    const n = storiesDone(); toast(n === STORIES.length ? "You read every story! Amazing!" : "Well done! " + n + " of " + STORIES.length + " stories");
+  node: el => sheetNode(el.dataset.id),
+  learn: el => { if ($("#layer").firstChild) closeSheet(true); const t = $(".toast"); if (t) t.remove(); L = null; go("#learn-" + el.dataset.id); },
+  "les-quit": async () => {
+    if (L && !L.result && L.steps && L.i > 0 && !(await confirmBox("Leave this lesson?", "You can start it again any time.", "Leave"))) return;
+    const to = lesHome(); stopSpeak(); L = null; go(to);
+  },
+  "les-next": () => { if (L && L.steps) lessonNext(); },
+  "les-done": () => { const to = lesHome(); L = null; go(to); },
+  "les-pick": el => {
+    const s = L.steps[L.i], j = +el.dataset.j;
+    if (s.opts[j] === s.ans) { L.state = "ok"; L.flash = null; sound("ok"); }
+    else { if (!L.wrong.includes(j)) { L.wrong.push(j); L.miss++; } L.flash = j; sound("no"); }
     paintCurrent(true);
   },
-  "kid-ask": el => { const tr = Store.get("prefs").tr; refText(tr, el.dataset.ref).then(r => openAsk({ label: r.label, passage: r.text, lv: 1 })); },
+  "les-tile": el => { const b = +el.dataset.b; if (!L.pick.includes(b)) L.pick.push(b); L.flash = null; paintCurrent(true); },
+  "les-unpick": el => { L.pick.splice(+el.dataset.p, 1); L.flash = null; paintCurrent(true); },
+  "les-check": () => {
+    const s = L.steps[L.i], got = L.pick.map(b => s.bank[b].w);
+    if (got.join(" ") === s.target.join(" ")) { L.state = "ok"; L.flash = null; sound("ok"); }
+    else {
+      // keep the words that are already right and send the rest back
+      let k = 0; while (k < got.length && got[k] === s.target[k]) k++;
+      L.pick = L.pick.slice(0, k); L.miss++; L.flash = "b"; sound("no");
+    }
+    paintCurrent(true);
+  },
+  "les-say": () => { const s = L.steps[L.i]; speak(s.vs.map(v => v.t).join(" ")); },
+  "les-sayq": () => { const s = L.steps[L.i]; speak(s.q + " " + s.opts.join(". ") + "."); },
+  "les-sayw": () => speak(L.x.q),
+  "les-sayp": () => speak(L.x.pray),
+  "kv-practice": el => practiceVerse(el.dataset.r),
   "sheet-bg": (el, e) => { if (e.target === el) closeSheet(); },
   "sheet-close": () => closeSheet(),
   "sheet-close-nav": () => closeSheet(true),

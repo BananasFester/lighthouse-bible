@@ -14,8 +14,8 @@ const meta = JSON.parse(fs.readFileSync("data/meta.json", "utf8"));
 const coreSrc = fs.readFileSync("src/core.js", "utf8");
 const ctx = { COUNTS: meta.counts };
 vm.createContext(ctx);
-vm.runInContext(coreSrc + "\n;this.parseRef=parseRef;this.formatRef=formatRef;this.VOTD=VOTD;this.PLANS=PLANS;this.buildPlan=buildPlan;this.BOOKS=BOOKS;this.KID_VOTD=KID_VOTD;this.STORIES=STORIES;", ctx);
-const { parseRef, formatRef, VOTD, KID_VOTD, STORIES, PLANS, buildPlan } = ctx;
+vm.runInContext(coreSrc + "\n;this.parseRef=parseRef;this.formatRef=formatRef;this.VOTD=VOTD;this.PLANS=PLANS;this.buildPlan=buildPlan;this.BOOKS=BOOKS;this.STORIES=STORIES;this.UNITS=UNITS;", ctx);
+const { parseRef, formatRef, VOTD, STORIES, UNITS, PLANS, buildPlan } = ctx;
 
 const { studies } = await import("./src/studies.mjs?" + Date.now());
 const errors = [];
@@ -49,15 +49,21 @@ for (const s of studies) {
 }
 VOTD.forEach(r => chk(r, "VOTD"));
 if (new Set(VOTD).size !== VOTD.length) errors.push("dup VOTD");
-KID_VOTD.forEach(r => chk(r, "KID_VOTD"));
-if (new Set(KID_VOTD).size !== KID_VOTD.length) errors.push("dup KID_VOTD");
 const storyIds = new Set();
 for (const s of STORIES) {
   if (storyIds.has(s.id)) errors.push("dup story " + s.id); storyIds.add(s.id);
   for (const f of ["id","t","ref","tease","q","pray"]) if (!s[f]) errors.push(`missing ${f} in story ${s.id}`);
   chk(s.ref, "story " + s.id);
-  if (/[—–]/.test(s.t + s.tease + s.q + s.pray)) errors.push("dash in story " + s.id);
+  if (/[—–]/.test(s.t + s.tease + s.q + s.pray + JSON.stringify(s.quiz || []))) errors.push("dash in story " + s.id);
+  // the key verse is used for the word games, so it must sit inside the story's passage
+  const k = parseRef(s.key), r = parseRef(s.ref);
+  if (!k) errors.push("bad key in story " + s.id);
+  else if (r && !r.some(g => g.b === k[0].b && (k[0].c1 > g.c1 || (k[0].c1 === g.c1 && k[0].v1 >= g.v1)) && (k[0].c2 < g.c2 || (k[0].c2 === g.c2 && k[0].v2 <= g.v2)))) errors.push("key outside passage in story " + s.id);
+  if (!Array.isArray(s.quiz) || s.quiz.length < 2 || s.quiz.some(q => !Array.isArray(q) || q.length !== 4 || q.some(x => typeof x !== "string" || !x) || new Set(q.slice(1)).size !== 3)) errors.push("bad quiz in story " + s.id);
 }
+const inUnits = UNITS.flatMap(u => u.ids);
+if (inUnits.length !== STORIES.length || new Set(inUnits).size !== inUnits.length || inUnits.some(id => !storyIds.has(id))) errors.push("UNITS must list every story once");
+for (const u of UNITS) if (/[—–]/.test(u.t)) errors.push("dash in unit " + u.t);
 for (const p of PLANS) {
   const days = buildPlan(p);
   if (days.length !== p.days) errors.push(`plan ${p.id} has ${days.length} days`);
