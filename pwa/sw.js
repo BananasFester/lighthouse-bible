@@ -28,9 +28,12 @@ const cacheFirst = async (cacheName, req) => {
 };
 
 // Network first, but fall back to the cache after a few seconds on a weak connection.
+// "no-cache" asks GitHub whether the page changed instead of trusting the browser's copy, which
+// GitHub Pages lets browsers keep for ten minutes.
+const fresh = req => req.mode === "navigate" ? fetch(req.url, { cache: "no-cache", credentials: "same-origin" }) : fetch(req, { cache: "no-cache" });
 const networkFirst = async (req, key) => {
   const cache = await caches.open(SHELL);
-  const net = fetch(req).then(res => { if (res.ok) cache.put(key || req, res.clone()); return res; });
+  const net = fresh(req).then(res => { if (res.ok) cache.put(key || req, res.clone()); return res; });
   net.catch(() => {});
   const slow = new Promise(r => setTimeout(r, 4000)).then(() => cache.match(key || req));
   try {
@@ -54,6 +57,7 @@ self.addEventListener("fetch", e => {
   if (url.origin !== location.origin) return;
   if (req.mode === "navigate") { e.respondWith(networkFirst(req, "./")); return; }
   const rel = url.pathname.slice(new URL(self.registration.scope).pathname.length);
+  if (rel === "version.json") return;
   if (rel.startsWith("bible/")) e.respondWith(cacheFirst(BIBLE, req));
   else e.respondWith(networkFirst(req));
 });

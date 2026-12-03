@@ -127,7 +127,10 @@ function famCol(base, code) {
 }
 const PERSONAL = /^p-[a-z0-9]+-/;
 const Store = {
-  docs: {}, ns: "", out: {}, writing: {}, timers: {}, have: new Set(), gone: new Set(), kind: "", pushAll: false, col: null, state: "local", confirmed: false,
+  docs: {}, ns: "", out: {}, writing: {}, timers: {}, have: new Set(), gone: new Set(), kind: "", pushAll: false,
+  // ids saved here but not yet sent up, kept on the device so a reload or a closed app can't lose them
+  pend: new Set(lsGet("pend") || []),
+  setPend(id, on) { if (on === this.pend.has(id)) return; if (on) this.pend.add(id); else this.pend.delete(id); lsSet("pend", [...this.pend]); }, col: null, state: "local", confirmed: false,
   sid(k) { return isShared(k) ? k : this.ns + k; },
   keyOf(id) {
     if (isShared(id)) return id;
@@ -143,7 +146,7 @@ const Store = {
   save(k) {
     const id = this.sid(k);
     lsSet(id, this.docs[k]);
-    this.out[id] = this.docs[k]; this.gone.delete(id);
+    this.out[id] = this.docs[k]; this.gone.delete(id); this.setPend(id, true);
     if (this.col && this.confirmed) this.schedule(id, 700);
   },
   schedule(id, ms) { clearTimeout(this.timers[id]); this.timers[id] = setTimeout(() => this.flush(id), ms); },
@@ -155,6 +158,7 @@ const Store = {
     try { await this.col.doc(id).set(clone(data)); }
     catch (e) { ok = false; this.fail(id, data, e); }
     this.writing[id] = false;
+    if (ok && !(id in this.out)) this.setPend(id, false);
     if (ok && id in this.out && this.col) this.schedule(id, 400);
   },
   fail(id, data, e) {
@@ -177,7 +181,7 @@ const Store = {
   },
   // Erase a doc on this device and in the account (used when someone is removed from the family).
   drop(id) {
-    lsDel(id); delete this.out[id]; clearTimeout(this.timers[id]); this.gone.add(id);
+    lsDel(id); delete this.out[id]; clearTimeout(this.timers[id]); this.gone.add(id); this.setPend(id, false);
     if (this.col && this.have.has(id)) { const d = this.col.doc(id); if (d && typeof d.delete === "function") Promise.resolve(d.delete()).catch(() => {}); }
   },
   goLocal() { this.col = null; this.state = "local"; if (this.unsub) { try { this.unsub(); } catch (e) {} this.unsub = null; } syncUI(); },
@@ -198,6 +202,8 @@ const Store = {
   },
   attach(col) {
     this.col = col; this.confirmed = false; this.have = new Set(); this.state = "connecting"; syncUI();
+    // changes from an earlier visit that never went up: they win over the account's older copy
+    for (const id of [...this.pend]) { if (id in this.out) continue; const v = lsGet(id); if (v != null) this.out[id] = v; else this.setPend(id, false); }
     const timer = setTimeout(() => { if (!this.confirmed) { this.state = "slow"; syncUI(); } }, 10000);
     this.unsub = this.col.onSnapshot(snap => {
       let changed = false, people = false;
@@ -267,13 +273,19 @@ const ageOf = x => x && x.age != null && x.age !== "" ? +x.age + Math.max(0, new
 const kidAge = () => { const a = ageOf(ME.p); return a != null && a <= 12 ? a : 0; };
 const teenAge = () => { const a = ageOf(ME.p); return a != null && a > 12 && a < 18 ? a : 0; };
 const askOK = () => !kidAge() || ME.p.ask !== false;
+// How a child's stories are told: 1 Listen (still learning to read), 2 Read along, 3 Read the Bible.
+// Age picks it (up to 7, 8 and 9, 10 to 12) unless a parent chose one in the child's profile (slv).
+const autoLv = a => a == null ? 2 : a <= 7 ? 1 : a <= 9 ? 2 : 3;
+const storyLv = (x = ME.p) => x && x.slv ? x.slv : autoLv(ageOf(x));
+const LV_NAME = { 1: "Listen", 2: "Read along", 3: "Read the Bible" };
+const LV_HINT = { 1: "Stories are read aloud in big, simple words, with a game for learning to read.", 2: "A short retelling to read, then the verses from the Bible, with word games.", 3: "The whole Bible passage, harder questions, and the whole verse to build." };
 const firstName = x => String(x && x.name || "").trim().split(/\s+/)[0];
 const avatar = (x, cls) => `<span class="av${cls ? " " + cls : ""}" style="--av:${AV[(x && x.color) || 0] || AV[0]}" aria-hidden="true">${esc((Array.from(String(x && x.name || "?").trim())[0] || "?").toUpperCase())}</span>`;
 function personLine(x) {
   const a = ageOf(x);
   const m = x.main ? " · Main profile" : "";
   if (a == null) return x.main ? "Main profile" : "";
-  return "Age " + a + (a <= 12 ? " · Kid" : a < 18 ? " · Teen" : "") + m;
+  return "Age " + a + (a <= 12 ? " · Kid · " + LV_NAME[storyLv(x)] : a < 18 ? " · Teen" : "") + m;
 }
 // Kids get four simple tabs; everyone else gets the full set.
 let TABS0 = "";
@@ -294,7 +306,10 @@ function startPeople() {
   const list = people();
   ME.p = personById(lsGet("who")) || list.find(x => x.main) || null;
   if (ME.p && !ME.p.main) { Store.load(nsOf(ME.p)); ME.p = personById(ME.p.id); }
-  ME.picking = list.length > 1;
+  // after an update reload the same person carries on, without being asked again
+  const upd = lsGet("upd");
+  ME.chosen = !!(ME.p && upd && Date.now() - upd.ts < 120000);
+  ME.picking = list.length > 1 && !ME.chosen;
   applyPerson();
 }
 // Switch to a person: their own notes, progress and settings load in place of the last person's.
@@ -340,16 +355,17 @@ function vWho() {
       <p style="text-align:center;margin:18px 0 0"><button class="btn ghost" data-act="who-manage">${ico("users", "sm")}Manage family</button></p>`
   };
 }
-const PF = { sex: "", color: 0 };
+const PF = { sex: "", color: 0, slv: 0 };
 function sheetPerson(id, first) {
   const x = id ? personById(id) : null, a = x ? ageOf(x) : null;
-  Object.assign(PF, { sex: x ? x.sex || "" : "", color: x ? x.color || 0 : people().length % AV.length });
+  Object.assign(PF, { sex: x ? x.sex || "" : "", color: x ? x.color || 0 : people().length % AV.length, slv: x ? x.slv || 0 : 0 });
   openSheet({
     title: x ? "Edit " + x.name : first ? "Let's start with you" : "Add someone",
     body: `${first ? `<p class="small muted" style="margin:0 0 16px">Everything you've saved so far stays with you. Next you can add your family, and each person gets their own notes, highlights and progress.</p>` : ""}
       <div class="field"><label for="pf-name">Name</label><input type="text" id="pf-name" value="${esc(x ? x.name : "")}" maxlength="24" autocomplete="off" autofocus></div>
       <div class="field"><label for="pf-age">Age <span class="faint" style="font-weight:500">${first ? "Optional" : ""}</span></label><input type="text" id="pf-age" inputmode="numeric" pattern="[0-9]*" maxlength="3" value="${a == null ? "" : a}" style="max-width:120px"><div class="tiny muted" id="pf-hint" style="margin-top:6px;min-height:18px"></div></div>
       <div class="field" id="pf-sexf"><span class="lab">Boy or girl</span><div class="seg" role="group" aria-label="Boy or girl" style="max-width:260px"><button data-act="pf-sex" data-v="b" aria-pressed="${PF.sex === "b"}">Boy</button><button data-act="pf-sex" data-v="g" aria-pressed="${PF.sex === "g"}">Girl</button></div></div>
+      <div class="field" id="pf-slvf"><span class="lab">Stories</span><div class="seg" role="group" aria-label="How stories are told">${[1, 2, 3].map(v => `<button data-act="pf-slv" data-v="${v}" aria-pressed="false">${v === 3 ? "Bible" : LV_NAME[v]}</button>`).join("")}</div><div class="tiny muted" id="pf-slvh" style="margin-top:6px"></div></div>
       <div class="field"><span class="lab">Color</span><div class="swatch" role="group" aria-label="Color">${AV.map((c, i) => `<button data-act="pf-color" data-i="${i}" aria-pressed="${PF.color === i}" aria-label="Color ${i + 1}" style="background:${c}"></button>`).join("")}</div></div>
       ${x && !x.main ? `<div class="field" style="border-top:1px solid var(--line);padding-top:14px"><span class="lab">Main profile</span><p class="tiny muted" style="margin:0 0 10px">${esc(firstName(people().find(y => y.main) || {}))} is the main profile now. It can't be removed, so it's best kept for a grown-up. Everyone keeps their own notes and progress.</p><button class="btn sec" data-act="pf-main" data-id="${esc(x.id)}">${ico("home", "sm")}Make ${esc(firstName(x))} the main profile</button></div>` : ""}
       <label class="toggle ask-only" id="pf-askf"><span><b>Can use Ask Claude</b><br><span class="tiny muted">Answers are written for their age.</span></span><input type="checkbox" id="pf-ask"${x && x.ask === false ? "" : " checked"}></label>`,
@@ -359,9 +375,17 @@ function sheetPerson(id, first) {
     const v = ai.value.trim(), n = /^\d+$/.test(v) ? +v : null;
     $("#pf-sexf").hidden = n == null || n >= 18;
     $("#pf-askf").hidden = n == null || n > 12;
-    $("#pf-hint").textContent = n == null ? (v ? "Type the age as a number." : "") : first && n < 18 ? "This first profile is for you, the grown-up. You'll add your children next." : n <= 12 ? "Gets the kids' home: Bible stories, simple studies and read aloud." : n < 18 ? "Gets the full app, with Ask Claude answers for a teenager." : "";
+    $("#pf-slvf").hidden = n == null || n > 12;
+    slvUI(n);
+    $("#pf-hint").textContent = n == null ? (v ? "Type the age as a number." : "") : first && n < 18 ? "This first profile is for you, the grown-up. You'll add your children next." : n <= 12 ? "Gets the kids' path of Bible stories, told the way you choose below." : n < 18 ? "Gets the full app, with Ask Claude answers for a teenager." : "";
   };
   ai.addEventListener("input", fit); fit();
+}
+// The Stories choice shows the level the age gives until a parent picks one.
+function slvUI(n) {
+  const v = PF.slv || autoLv(n);
+  $$("#pf-slvf [data-act=pf-slv]").forEach(b => b.setAttribute("aria-pressed", String(+b.dataset.v === v)));
+  const h = $("#pf-slvh"); if (h) h.textContent = LV_HINT[v] + (PF.slv ? "" : " Set by age.");
 }
 function savePerson(id) {
   const name = $("#pf-name").value.trim().replace(/\s+/g, " ").slice(0, 24);
@@ -369,7 +393,7 @@ function savePerson(id) {
   const av = $("#pf-age").value.trim();
   if (av && !/^\d+$/.test(av)) { toast("Type the age as a number"); $("#pf-age").focus(); return; }
   const age = av ? Math.max(1, Math.min(120, +av)) : null;
-  const pr = Store.get("profiles"), vals = { name, age, ageYr: new Date().getFullYear(), sex: age != null && age < 18 ? PF.sex : "", color: PF.color, ask: $("#pf-ask").checked };
+  const pr = Store.get("profiles"), vals = { name, age, ageYr: new Date().getFullYear(), sex: age != null && age < 18 ? PF.sex : "", color: PF.color, ask: $("#pf-ask").checked, slv: age != null && age <= 12 && PF.slv ? PF.slv : 0 };
   let x = id ? personById(id) : null;
   const isNew = !x;
   if (x) Object.assign(x, vals);
@@ -403,7 +427,7 @@ async function makeMain(id) {
   for (const k in b) next[k] = b[k];
   for (const id of lsKeys()) if (id.indexOf(nm) === 0 && !(id in next)) lsDel(id);
   for (const id of [...Object.keys(a), ...Object.keys(b).map(k => nx + k)]) if (!(id in next)) Store.drop(id);
-  for (const id in next) { lsSet(id, next[id]); Store.out[id] = next[id]; Store.gone.delete(id); if (Store.col && Store.confirmed) Store.schedule(id, 200); }
+  for (const id in next) { lsSet(id, next[id]); Store.out[id] = next[id]; Store.gone.delete(id); Store.setPend(id, true); if (Store.col && Store.confirmed) Store.schedule(id, 200); }
   // the profile list goes up after the docs, so other devices find them in place
   delete m.main; x.main = true; Store.save("profiles");
   if ($("#layer").firstChild) closeSheet(true);
@@ -457,6 +481,7 @@ async function famJoin(raw) {
   if (mine && !(await confirmBox("Join this family?", "The profiles, notes and progress saved on this device will be replaced by your family's.", "Join"))) return;
   Store.goLocal(); Store.kind = "";
   for (const id of local) lsDel(id);
+  Store.out = {}; Store.pend = new Set(); lsDel("pend");
   lsDel("who"); lsSet("fam", { code });
   Store.load(""); Object.assign(ME, { p: null, chosen: false, picking: false }); MEM = null; R.plan = null; L = null;
   applyPerson();
@@ -481,6 +506,51 @@ async function removePerson(id) {
   if (ME.p && ME.p.id === id) { ME.chosen = true; setPerson(pr.list.find(y => y.main).id); }
   else paintCurrent(true);
   toast(firstName(x) + " was removed");
+}
+
+// ================= updates (installed app) =================
+// The installed app can sit open in the background for days. Each time it opens or comes back to the
+// screen, it asks for version.json, and when a newer version is out it reloads into it at a calm
+// moment: never in the middle of a lesson, a form or a sheet, and after waiting changes have synced.
+const appBuild = () => window.__LH_BUILD || BUILD;
+const UPD = { want: "", last: 0, going: false };
+async function checkUpdate() {
+  if (!appBuild() || hasClaude() || UPD.going || Date.now() - UPD.last < 10000) return;
+  UPD.last = Date.now();
+  let v;
+  try { const r = await fetch("version.json?t=" + Date.now(), { cache: "no-store" }); if (!r.ok) return; v = (await r.json()).v; } catch (e) { return; }
+  if (!v || v === appBuild()) return;
+  // tried this version a moment ago and still got the old page: wait instead of reloading again
+  const tried = lsGet("upd") || {};
+  if (tried.v === v && Date.now() - tried.ts < 10 * 60000) return;
+  UPD.want = v;
+  updateWhenCalm();
+}
+const calmNow = () => !L && !$("#layer").firstChild && !Player.on && !(document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName));
+async function updateWhenCalm() {
+  if (!UPD.want || UPD.going || !calmNow()) return;
+  UPD.going = true;
+  // send what's waiting first (it's also kept on the device, so nothing is lost if this runs out of time)
+  for (let i = 0; i < 30 && Store.col && Store.confirmed && (Object.keys(Store.out).length || Object.values(Store.writing).some(Boolean)); i++) {
+    Object.keys(Store.out).forEach(id => Store.flush(id));
+    await new Promise(r => setTimeout(r, 100));
+  }
+  // let a new service worker take over first, so the reload gets the new page
+  try {
+    const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+    if (reg) { await reg.update(); if (reg.installing || reg.waiting) await new Promise(r => { navigator.serviceWorker.addEventListener("controllerchange", r, { once: true }); setTimeout(r, 4000); }); }
+  } catch (e) {}
+  lsSet("upd", { v: UPD.want, ts: Date.now() });
+  location.reload();
+}
+function startUpdates() {
+  if (!appBuild() || hasClaude()) return;
+  const last = lsGet("upd");
+  if (last && last.v === appBuild() && Date.now() - last.ts < 120000) { lsDel("upd"); setTimeout(() => toast("Lighthouse is up to date"), 800); }
+  setTimeout(checkUpdate, 1500);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkUpdate(); });
+  addEventListener("focus", checkUpdate);
+  setInterval(() => { if (document.hidden) return; if (UPD.want) updateWhenCalm(); else if (Date.now() - UPD.last > 10 * 60000) checkUpdate(); }, 5000);
 }
 
 // ================= Bible text =================
@@ -913,7 +983,7 @@ function vKidHome() {
     <div class="hero-txt"><h2>Hi, ${esc(firstName(ME.p))}!</h2><p>${nx ? "Let's light up<br>the path!" : "You lit up<br>the whole path!"}</p></div>
     <svg class="hero-edge" viewBox="0 0 400 22" preserveAspectRatio="none" aria-hidden="true"><path d="M0 14 C 50 4 110 22 190 12 S 330 2 400 12 V22 H0 Z" style="fill:var(--bg)"/></svg>
   </section>
-  ${nx ? `<div class="card upnext" style="--uc:${unitOf(nx.id).c}"><span class="ut">Story ${ni + 1} of ${STORIES.length}</span><b>${esc(nx.t)}</b><p>${esc(nx.tease)}</p>
+  ${nx ? `<div class="card upnext" style="--uc:${unitOf(nx.id).c}"><span class="ut">Story ${ni + 1} of ${STORIES.length}</span><div class="row" style="align-items:flex-start"><b class="grow">${esc(nx.t)}</b>${storyLv() === 1 ? `<button class="say listen-only" data-act="say-story" data-id="${nx.id}" aria-label="Hear what this story is about">${ico("volume")}</button>` : ""}</div><p>${esc(nx.tease)}</p>
     <button class="btn gilt big block" data-act="learn" data-id="${nx.id}">${ico("play", "sm")}${ni ? "Start story " + (ni + 1) : "Start your first story"}</button></div>`
     : `<div class="card upnext"><b>Every story is done!</b><p>Tap any lamp on the path to play a story again and collect all three stars.</p></div>`}
   ${path}
@@ -935,24 +1005,58 @@ let L = null;
 const STOPW = new Set("the and that with this from have will your they them were said when then into unto shall which what there their about would before after because upon also been come came went thee thou thy whom his her him our you are was for not but all who".split(" "));
 const bare = w => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 // Two games from one verse: pick the missing word, then build the end of the verse from word tiles.
-function verseGames(text, ref, age) {
+// n is how many words to build; four gives the missing word four choices instead of three.
+function verseGames(text, ref, n, four) {
   const steps = [], words = text.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
   const cands = []; for (const w of words.map(bare)) if (w.length >= 4 && !STOPW.has(w.toLowerCase()) && !cands.some(c => c.toLowerCase() === w.toLowerCase())) cands.push(w);
   if (cands.length) {
     const ans = cands.slice().sort((a, b) => b.length - a.length)[0];
-    const wrong = shuffle(cands.filter(w => w !== ans)).slice(0, 2);
-    for (const w of ["light", "water", "heart", "bread", "mountain", "garden"]) if (wrong.length < 2 && w !== ans.toLowerCase() && !wrong.some(x => x.toLowerCase() === w)) wrong.push(w);
+    const want = four ? 3 : 2, wrong = shuffle(cands.filter(w => w !== ans)).slice(0, want);
+    for (const w of ["light", "water", "heart", "bread", "mountain", "garden"]) if (wrong.length < want && w !== ans.toLowerCase() && !wrong.some(x => x.toLowerCase() === w)) wrong.push(w);
     steps.push({ k: "blank", ref, words, at: words.findIndex(w => bare(w) === ans), ans, opts: shuffle([ans, ...wrong]) });
   }
-  if (age >= 6 && words.length >= 3) {
-    const n = Math.min(words.length, age < 9 ? 5 : 8), target = words.slice(-n);
+  if (words.length >= 3) {
+    n = Math.min(words.length, n); const target = words.slice(-n);
     steps.push({ k: "build", ref, given: words.slice(0, words.length - n), target, bank: shuffle(target.map((w, o) => ({ w, o }))) });
   }
   return steps;
 }
-async function lessonSteps(x) {
-  const tr = Store.get("prefs").tr, age = kidAge() || 9;
+// For children learning to read: hear a word and tap it, then say the verse together.
+const EASY = "sun sea boat star love king fish tree lamb bird rock rain bread light sheep water house night happy hand home song".split(" ");
+function shortVerse(text) {
+  const words = text.replace(/\s+/g, " ").trim().split(" ");
+  let n = Math.min(words.length, 14);
+  for (let j = 2; j < n; j++) if (/[.!?]["”’]?$/.test(words[j]) || (j >= 5 && /[,;:]$/.test(words[j]))) { n = j + 1; break; }
+  return words.slice(0, n).join(" ").replace(/[,;:]$/, "") + (n < words.length && !/[.!?]["”’]?$/.test(words[n - 1]) ? "..." : "");
+}
+function littleGames(text, ref) {
+  const say = shortVerse(text), steps = [];
+  const cands = say.split(" ").map(bare).filter(w => w.length >= 3 && w.length <= 6 && /^\p{L}+$/u.test(w) && !STOPW.has(w.toLowerCase()));
+  if (cands.length) {
+    const ans = cands.sort((a, b) => a.length - b.length)[Math.floor(Math.random() * Math.min(3, cands.length))];
+    const cap = w => /^[A-Z]/.test(ans) ? w[0].toUpperCase() + w.slice(1) : w;
+    const wrong = shuffle(EASY.filter(w => w[0] !== ans[0].toLowerCase() && w !== ans.toLowerCase())).filter((w, j, a) => a.findIndex(y => y[0] === w[0]) === j).slice(0, 2).map(cap);
+    steps.push({ k: "word", ans, opts: shuffle([ans, ...wrong]) });
+  }
+  steps.push({ k: "say", text: say, ref });
+  return steps;
+}
+const quizSteps = x => x.quiz.map(q => ({ k: "mc", q: q[0], ans: q[1], opts: shuffle(q.slice(1)) }));
+async function lessonSteps(x, lv) {
+  const tr = Store.get("prefs").tr;
+  if (lv === 1) {
+    const k = await refText(tr, x.key);
+    return [...x.tell.map((t, j) => ({ k: "tell", t, j, n: x.tell.length })), ...quizSteps(x), ...littleGames(k.text, x.key), { k: "pray" }];
+  }
   const [r, k] = await Promise.all([refText(tr, x.ref), refText(tr, x.key)]);
+  const kr = parseRef(x.key)[0];
+  if (lv === 2) {
+    // the retelling in two cards, then the key verse with a verse either side of it from the Bible
+    const half = Math.ceil(x.tell.length / 2), at = r.verses.findIndex(v => v.c === kr.c1 && v.v === kr.v1);
+    const vs = r.verses.slice(Math.max(0, at - 1), at + 2).map(v => ({ c: v.c, v: v.v, t: (v.t || "").replace(/\n/g, " ") })).filter(v => v.t);
+    return [{ k: "tell", t: x.tell.slice(0, half).join(" "), j: 0, n: 2 }, { k: "tell", t: x.tell.slice(half).join(" "), j: 1, n: 2 },
+      { k: "read", vs, j: 1, ex: true }, ...quizSteps(x), ...verseGames(k.text, x.key, 6), { k: "pray" }];
+  }
   const chunks = []; let cur = [], n = 0;
   for (const v of r.verses) {
     const t = (v.t || "").replace(/\n/g, " "); if (!t) continue;
@@ -960,24 +1064,37 @@ async function lessonSteps(x) {
     cur.push({ c: v.c, v: v.v, t }); n += t.length;
   }
   if (cur.length) chunks.push(cur);
-  return [...chunks.map((vs, j) => ({ k: "read", vs, j, n: chunks.length })),
-    ...x.quiz.map(q => ({ k: "mc", q: q[0], ans: q[1], opts: shuffle(q.slice(1)) })),
-    ...verseGames(k.text, x.key, age), { k: "pray" }];
+  const book = BOOKS[kr.b][1], others = shuffle(BOOKS.filter(b => b[1] !== book)).slice(0, 2).map(b => b[1]);
+  return [...chunks.map((vs, j) => ({ k: "read", vs, j, n: chunks.length })), ...quizSteps(x),
+    { k: "mc", q: "Which book of the Bible is this story in?", ans: book, opts: shuffle([book, ...others]) },
+    ...verseGames(k.text, x.key, 12, true), { k: "pray" }];
 }
-function newLesson(o) { return Object.assign({ i: 0, miss: 0, pick: [], wrong: [], state: "", steps: null, result: null }, o); }
+function newLesson(o) { return Object.assign({ i: 0, miss: 0, pick: [], wrong: [], state: "", steps: null, result: null, lv: storyLv() }, o); }
 function startStory(id) {
   const x = storyById(id); if (!x) return;
   L = newLesson({ id, x, kind: "story" });
-  lessonSteps(x).then(st => { if (L && L.id === id) { L.steps = st; paintCurrent(true); } })
+  lessonSteps(x, L.lv).then(st => { if (L && L.id === id) { L.steps = st; paintCurrent(true); autoSay(); } })
     .catch(() => { if (L && L.id === id) { L.err = true; paintCurrent(true); } });
 }
 async function practiceVerse(r) {
   const tr = Store.get("prefs").tr;
   let t; try { t = await refText(tr, r); } catch (e) { toast("Couldn't load the verse. Check your connection."); return; }
-  const steps = verseGames(t.text, r, Math.max(6, kidAge() || 9));
+  const lv = storyLv(), steps = lv === 1 ? littleGames(t.text, r) : verseGames(t.text, r, lv === 2 ? 6 : 12, lv === 3);
   if (!steps.length) return;
-  L = newLesson({ id: "verse", kind: "verse", ref: r, steps });
+  L = newLesson({ id: "verse", kind: "verse", ref: r, steps, lv });
   go("#learn-verse");
+  autoSay();
+}
+// Listen level: each step is read aloud as it appears. The tap that started the lesson lets speech play.
+function autoSay() {
+  if (!L || L.lv !== 1 || !L.steps || L.result) return;
+  const s = L.steps[L.i]; if (!s) return;
+  const t = s.k === "tell" ? s.t : s.k === "mc" ? s.q : s.k === "word" ? "Find the word: " + s.ans + "." : s.k === "say" ? "Say it with me. " + s.text : s.k === "pray" ? "Let's pray. " + L.x.pray : "";
+  if (t) speak(t);
+}
+function primeSpeech() {
+  if (CAP.tts || !window.speechSynthesis) return;
+  try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
 }
 function stopSpeak() { if (CAP.tts) { try { CAP.tts.stop(); } catch (e) {} } if (window.speechSynthesis) speechSynthesis.cancel(); }
 function speak(text) {
@@ -1022,16 +1139,32 @@ function vLesson(id) {
       <div class="winrow">${r.gain ? `<div class="wbox st">${ico("star")}<b>+${r.gain}</b><span>${r.gain === 1 ? "star" : "stars"}</span></div>` : ""}<div class="wbox fl">${ico("flame")}<b>${r.streak}</b><span>day streak</span></div></div>
       ${r.added ? `<p class="small muted">${esc(formatRef(r.added))} is in your verses now. Practice it under Verses.</p>` : ""}</div>`;
     foot = `<button class="btn big block gilt" data-act="les-done">Continue</button>`;
+  } else if (s.k === "tell") {
+    inner = `${s.j === 0 ? `<p class="les-k">${esc(unitOf(L.id).t)}</p><h2 class="les-h">${esc(L.x.t)}</h2>` : ""}
+      <div class="tellc">${esc(s.t)}</div>
+      <button class="btn sec lsn listen-only" data-act="les-sayt">${ico("volume", "sm")}${L.lv === 1 ? "Hear it again" : "Listen"}</button>`;
+    foot = next("Continue");
+  } else if (s.k === "word") {
+    inner = `<p class="les-k">Tap the word you hear</p>
+      <button class="say big listen-only" data-act="les-sayword" aria-label="Hear the word">${ico("volume")}</button>
+      <div class="opts words">${s.opts.map((o, j) => { const no = L.wrong.includes(j), ok = L.state === "ok" && o === s.ans; return `<button class="ob wd${no ? " no" : ""}${ok ? " ok" : ""}${no && L.flash === j ? " shake" : ""}" data-act="les-pick" data-j="${j}"${no || L.state === "ok" ? " disabled" : ""}>${esc(o)}</button>`; }).join("")}</div>`;
+  } else if (s.k === "say") {
+    inner = `<p class="les-k">Say it with me</p>
+      <div class="tellc say-v">${esc(s.text)}</div><cite class="les-c">${esc(formatRef(s.ref))}</cite>
+      <button class="btn sec lsn listen-only" data-act="les-saysay">${ico("volume", "sm")}Hear it again</button>`;
+    foot = next("I said it!");
   } else if (s.k === "read") {
-    inner = `${s.j === 0 ? `<p class="les-k">${esc(unitOf(L.id).t)}</p><h2 class="les-h">${esc(L.x.t)}</h2>` : `<p class="les-k">Keep reading</p>`}
+    inner = `${s.ex ? `<p class="les-k">From the Bible</p>` : s.j === 0 ? `<p class="les-k">${esc(unitOf(L.id).t)}</p><h2 class="les-h">${esc(L.x.t)}</h2>` : `<p class="les-k">Keep reading</p>`}
       <div class="les-read text" style="--fs:${Math.max(20, Store.get("prefs").fs)}px">${s.vs.map(v => `<sup class="vn">${v.v}</sup>${esc(v.t)}`).join(" ")}</div>
       <button class="btn sec lsn listen-only" data-act="les-say">${ico("volume", "sm")}Listen</button>
-      <p class="tiny faint" style="margin-top:12px">${esc(formatRef(BOOKS[parseRef(L.x.ref)[0].b][0] + " " + s.vs[0].c + ":" + s.vs[0].v + "-" + s.vs[s.vs.length - 1].v))} · ${Store.get("prefs").tr}</p>`;
+      <p class="tiny faint" style="margin-top:12px">${esc(formatRef(BOOKS[parseRef(L.x.ref)[0].b][0] + " " + s.vs[0].c + ":" + s.vs[0].v + (s.vs.length > 1 ? "-" + s.vs[s.vs.length - 1].v : "")))} · ${Store.get("prefs").tr}</p>`;
     foot = next("Continue");
   } else if (s.k === "mc" || s.k === "blank") {
-    inner = s.k === "mc" ? `<p class="les-k">Tap the answer</p><h2 class="les-q">${esc(s.q)}${sayBtn("les-sayq", "Read the question aloud")}</h2>`
+    inner = s.k === "mc" ? `<p class="les-k">Tap the answer</p><h2 class="les-q">${esc(s.q)}${sayBtn(L.lv === 1 ? "les-sayq1" : "les-sayq", "Read the question aloud")}</h2>`
       : `<p class="les-k">Pick the missing word</p><blockquote class="les-v">${s.words.map((w, j) => j === s.at ? esc(w).replace(s.ans, `<span class="gap">${L.state === "ok" ? esc(s.ans) : "&nbsp;"}</span>`) : esc(w)).join(" ")}</blockquote><cite class="les-c">${esc(formatRef(s.ref))}</cite>`;
-    inner += `<div class="opts${s.k === "blank" ? " three" : ""}">${s.opts.map((o, j) => { const no = L.wrong.includes(j), ok = L.state === "ok" && o === s.ans; return `<button class="ob${no ? " no" : ""}${ok ? " ok" : ""}${no && L.flash === j ? " shake" : ""}" data-act="les-pick" data-j="${j}"${no || L.state === "ok" ? " disabled" : ""}>${esc(o)}</button>`; }).join("")}</div>`;
+    // at the Listen level each answer has its own speaker, so a child who can't read it yet can hear it
+    const hear = L.lv === 1 && s.k === "mc";
+    inner += `<div class="opts${s.k === "blank" ? " three" : ""}">${s.opts.map((o, j) => { const no = L.wrong.includes(j), ok = L.state === "ok" && o === s.ans; const b = `<button class="ob${no ? " no" : ""}${ok ? " ok" : ""}${no && L.flash === j ? " shake" : ""}" data-act="les-pick" data-j="${j}"${no || L.state === "ok" ? " disabled" : ""}>${esc(o)}</button>`; return hear ? `<div class="obrow"><button class="say sm listen-only" data-act="les-sayo" data-j="${j}" aria-label="Hear this answer">${ico("volume", "sm")}</button>${b}</div>` : b; }).join("")}</div>`;
   } else if (s.k === "build") {
     inner = `<p class="les-k">Build the verse</p><cite class="les-c">${esc(formatRef(s.ref))}</cite>
       <p class="les-given">${esc(s.given.join(" "))}${s.given.length ? " ..." : ""}</p>
@@ -1044,16 +1177,16 @@ function vLesson(id) {
       <div class="card wonder">${ico("heart")}<div><b>Pray</b><p>${esc(L.x.pray)}</p></div>${sayBtn("les-sayp")}</div>`;
     foot = next("Amen!");
   }
-  if (s && (s.k === "mc" || s.k === "blank" || s.k === "build") && !L.result) {
+  if (s && (s.k === "mc" || s.k === "blank" || s.k === "build" || s.k === "word") && !L.result) {
     if (L.state === "ok") foot = `<div class="fb ok" role="status">${ico("check")}<b>${["Great job!", "That's right!", "Well done!", "You got it!"][L.i % 4]}</b></div>${next("Continue", "okb")}`;
     else if (L.flash != null) foot = `<div class="fb no" role="status"><b>Not quite. Try again!</b></div>` + foot;
   }
-  return { tab: "home", lesson: true, body: `${head}<div class="les">${inner}</div>${foot ? `<div class="les-foot"><div>${foot}</div></div>` : ""}` };
+  return { tab: "home", lesson: true, body: `${head}<div class="les lv${L.lv}">${inner}</div>${foot ? `<div class="les-foot"><div>${foot}</div></div>` : ""}` };
 }
 function lessonNext() {
   stopSpeak();
   L.i++; Object.assign(L, { pick: [], wrong: [], state: "", flash: null });
-  if (L.i >= L.steps.length) finishLesson(); else paintCurrent(true);
+  if (L.i >= L.steps.length) finishLesson(); else { paintCurrent(true); autoSay(); }
   window.scrollTo(0, 0);
 }
 function finishLesson() {
@@ -2133,6 +2266,7 @@ const ACTS = {
   "who-add": () => sheetPerson(null, !people().length),
   "pf-edit": el => sheetPerson(el.dataset.id),
   "pf-main": el => makeMain(el.dataset.id),
+  "pf-slv": el => { PF.slv = +el.dataset.v; const v = $("#pf-age").value.trim(); slvUI(/^\d+$/.test(v) ? +v : null); },
   "fam-create": () => famCreate(),
   "fam-join": () => sheetFamJoin(),
   "fam-join-go": () => famJoin($("#fam-in").value),
@@ -2143,7 +2277,7 @@ const ACTS = {
   "pf-save": el => savePerson(el.dataset.id),
   "pf-del": el => removePerson(el.dataset.id),
   node: el => sheetNode(el.dataset.id),
-  learn: el => { if ($("#layer").firstChild) closeSheet(true); const t = $(".toast"); if (t) t.remove(); L = null; go("#learn-" + el.dataset.id); },
+  learn: el => { if (storyLv() === 1) primeSpeech(); if ($("#layer").firstChild) closeSheet(true); const t = $(".toast"); if (t) t.remove(); L = null; go("#learn-" + el.dataset.id); },
   "les-quit": async () => {
     if (L && !L.result && L.steps && L.i > 0 && !(await confirmBox("Leave this lesson?", "You can start it again any time.", "Leave"))) return;
     const to = lesHome(); stopSpeak(); L = null; go(to);
@@ -2171,6 +2305,12 @@ const ACTS = {
   "les-say": () => { const s = L.steps[L.i]; speak(s.vs.map(v => v.t).join(" ")); },
   "les-sayq": () => { const s = L.steps[L.i]; speak(s.q + " " + s.opts.join(". ") + "."); },
   "les-sayw": () => speak(L.x.q),
+  "les-sayt": () => speak(L.steps[L.i].t),
+  "les-sayword": () => speak(L.steps[L.i].ans),
+  "les-saysay": () => speak(L.steps[L.i].text),
+  "les-sayq1": () => speak(L.steps[L.i].q),
+  "les-sayo": el => speak(L.steps[L.i].opts[+el.dataset.j]),
+  "say-story": el => { const x = storyById(el.dataset.id); if (x) speak(x.t + ". " + x.tease); },
   "les-sayp": () => speak(L.x.pray),
   "kv-practice": el => practiceVerse(el.dataset.r),
   "sheet-bg": (el, e) => { if (e.target === el) closeSheet(); },
@@ -2348,3 +2488,4 @@ Store.load("");
 startPeople();
 route();
 initCaps();
+startUpdates();

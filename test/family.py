@@ -41,13 +41,17 @@ async def add_person(page, name, age, sex=None):
     await page.click("[data-act=pf-save]")
     await page.wait_for_timeout(400)
 
-async def play_lesson(page, shots=None, misses=None):
+async def play_lesson(page, shots=None, misses=None, seen=None):
     """Play the open lesson to the end: continue through reading, try answers until one is right,
     and build the verse from the tiles in order. Returns how many steps it took."""
     misses = misses if misses is not None else [0]
     for n in range(80):
         if await page.locator(".win").count():
             return n
+        if seen is not None and await page.locator(".les-k").count():
+            k = (await page.text_content(".les-k")).strip()
+            if not seen or seen[-1] != k:
+                seen.append(k)
         if shots and n in shots:
             await page.screenshot(path=shots[n])
         if await page.locator("[data-act=les-next]").count():
@@ -327,6 +331,43 @@ async def main():
         await p2.click(f"[data-act=who-pick][data-id='{did}']"); await p2.wait_for_timeout(1200)
         check(set(await p2.evaluate("Object.keys(JSON.parse(localStorage.getItem('lampbible:marks')).hl)")) == {"42_1_9"}, "another device: Dad's highlight under the plain keys", errors)
         await ctx2.close()
+        await ctx.close()
+
+        # ---- story levels: by age, or picked by a parent ----
+        ctx = await br.new_context(viewport={"width": 390, "height": 844})
+        page = await ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+        await page.goto(BASE + "#me-family"); await page.wait_for_timeout(1200)
+        for nm, ag, sx in [("Dad", 36, None), ("Lily", 6, "g"), ("Ruth", 12, "g")]:
+            await page.click("[data-act=who-add]"); await page.wait_for_timeout(300)
+            if nm == "Lily":
+                await page.fill("#pf-age", "6"); await page.wait_for_timeout(100)
+                check("read aloud" in await page.text_content("#pf-slvh"), "a 6 year old's stories default to Listen", errors)
+            await add_person(page, nm, ag, sx)
+        prof = {x["name"]: x["id"] for x in json.loads(await page.evaluate("localStorage.getItem('lampbible:profiles')"))["list"]}
+        lines = await page.eval_on_selector_all(".person .muted", "els => els.map(e => e.textContent)")
+        check(any("Listen" in t for t in lines) and any("Read the Bible" in t for t in lines), f"the family page shows each child's level ({lines})", errors)
+        async def lesson_for(name, shot=None):
+            await page.evaluate("location.hash = '#me-family'"); await page.wait_for_timeout(500)
+            await page.click(f"[data-act=who-pick][data-id='{prof[name]}']"); await page.wait_for_timeout(1200)
+            await page.click(".node.cur"); await page.wait_for_timeout(400)
+            await page.click("#layer [data-act=learn]"); await page.wait_for_timeout(1500)
+            if shot: await page.screenshot(path=f"{OUT}/{shot}")
+            seen = []
+            cls = await page.get_attribute(".les", "class")
+            await play_lesson(page, None, None, seen)
+            await page.click("[data-act=les-done]"); await page.wait_for_timeout(600)
+            return cls, seen
+        cls, seen = await lesson_for("Lily", "f25-listen-tell.png")
+        check("lv1" in cls and "Tap the word you hear" in seen and "Say it with me" in seen and "Keep reading" not in seen, f"Lily (6) gets Listen: retelling, hear the word, say the verse ({seen})", errors)
+        cls, seen = await lesson_for("Ruth", "f26-bible-read.png")
+        check("lv3" in cls and "Keep reading" in seen and "Build the verse" in seen and "Say it with me" not in seen, f"Ruth (12) reads the Bible passage and builds the verse ({seen})", errors)
+        # a parent moves Lily up to Read along
+        await page.evaluate("location.hash = '#me-family'"); await page.wait_for_timeout(500)
+        await page.click(f"[data-act=pf-edit][data-id='{prof['Lily']}']"); await page.wait_for_timeout(300)
+        await page.click("[data-act=pf-slv][data-v='2']"); await page.click("[data-act=pf-save]"); await page.wait_for_timeout(500)
+        cls, seen = await lesson_for("Lily")
+        check("lv2" in cls and "From the Bible" in seen and "Pick the missing word" in seen, f"Lily on Read along gets the verses and word games ({seen})", errors)
         await ctx.close()
         await br.close()
     return finish(errors)

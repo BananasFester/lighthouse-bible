@@ -550,3 +550,17 @@ body.lesson #view{max-width:640px;padding:14px 18px 190px}
 .famcode span{font:800 22px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:2px}
 .famcode.big span{font-size:clamp(22px,7vw,28px)}
 .famin{font:800 22px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace !important;letter-spacing:2px;text-transform:uppercase}
+/* kids: story levels */
+.tellc{font:500 21px/1.6 var(--serif);background:var(--paper);border:1px solid var(--line);border-radius:22px;padding:20px 22px;box-shadow:var(--sh)}
+.les.lv1 .tellc{font:700 clamp(26px,7.4vw,32px)/1.45 var(--sans);letter-spacing:.2px;padding:22px 24px}
+.les.lv1 .say-v{font-size:clamp(24px,6.8vw,30px)}
+.les.lv1 .les-q{font-size:clamp(26px,7.4vw,32px)}
+.les.lv1 .ob{font-size:21px;min-height:66px}
+.obrow{display:flex;align-items:center;gap:10px}
+.obrow .ob{flex:1}
+.say.sm{width:42px;height:42px}
+.say.big{width:96px;height:96px;margin:10px auto 26px;box-shadow:0 6px 0 color-mix(in srgb,var(--accent) 35%,transparent)}
+.say.big .i{width:44px;height:44px}
+.opts.words{grid-template-columns:repeat(3,minmax(0,1fr))}
+.ob.wd{font:800 clamp(24px,7vw,32px)/1.1 var(--sans);min-height:84px;padding:8px 4px}
+.upnext .say{flex:none}

@@ -141,6 +141,19 @@ async def main():
         await tablet.wait_for_timeout(4500)
         check("42_1_9" in server.docs(code).get(f"p-{sam}-marks", {}).get("hl", {}), "the change goes up once back online", errors)
 
+        # ---- offline, then the app is closed: the change still goes up next time ----
+        server.down = True
+        await tablet.evaluate("location.hash = '#read-jhn-1'"); await tablet.wait_for_timeout(1300)
+        await tablet.click("#v12"); await tablet.click(".sw .c1"); await tablet.wait_for_timeout(1200)
+        check(any(i.endswith("marks") for i in (await L(tablet, "pend") or [])), "an unsent change is remembered on the device", errors)
+        await tablet.reload(); await tablet.wait_for_timeout(1500)
+        server.down = False
+        await tablet.reload(); await tablet.wait_for_timeout(2500)
+        await tablet.click(f"[data-act=who-pick][data-id='{sam}']"); await tablet.wait_for_timeout(800)
+        check("42_1_12" in server.docs(code).get(f"p-{sam}-marks", {}).get("hl", {}), "it goes up after the app is reopened", errors)
+        check("42_1_12" in ((await L(tablet, f"p-{sam}-marks")) or {"hl": {}})["hl"], "and the account's older copy didn't replace it", errors)
+        check(not (await L(tablet, "pend") or []), "nothing left waiting", errors)
+
         # ---- the code is on the family page; stop syncing ----
         await tablet.evaluate("location.hash = '#me-family'"); await tablet.wait_for_timeout(700)
         shown = "".join(c for c in await tablet.text_content(".famsync .famcode span") if c.isalnum())

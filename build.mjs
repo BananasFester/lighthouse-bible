@@ -59,6 +59,8 @@ for (const s of STORIES) {
   const k = parseRef(s.key), r = parseRef(s.ref);
   if (!k) errors.push("bad key in story " + s.id);
   else if (r && !r.some(g => g.b === k[0].b && (k[0].c1 > g.c1 || (k[0].c1 === g.c1 && k[0].v1 >= g.v1)) && (k[0].c2 < g.c2 || (k[0].c2 === g.c2 && k[0].v2 <= g.v2)))) errors.push("key outside passage in story " + s.id);
+  if (!Array.isArray(s.tell) || s.tell.length < 3 || s.tell.length > 6 || s.tell.some(t => typeof t !== "string" || !t || t.length > 160)) errors.push("bad tell in story " + s.id);
+  else if (/[—–]/.test(s.tell.join(" "))) errors.push("dash in story " + s.id);
   if (!Array.isArray(s.quiz) || s.quiz.length < 2 || s.quiz.some(q => !Array.isArray(q) || q.length !== 4 || q.some(x => typeof x !== "string" || !x) || new Set(q.slice(1)).size !== 3)) errors.push("bad quiz in story " + s.id);
 }
 const inUnits = UNITS.flatMap(u => u.ids);
@@ -101,26 +103,31 @@ const PWA_HEAD = `<link rel="manifest" href="manifest.webmanifest">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <script>if ("serviceWorker" in navigator && window.isSecureContext && !window.claude) addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });</script>`;
 const html = tpl
-  .replace("<!--@@PWA@@-->\n", () => PWA ? PWA_HEAD + "\n" : "")
+  .replace(/<!--@@PWA@@-->\r?\n/, () => PWA ? PWA_HEAD + "\n" : "")
   .replace("/*@@CSS@@*/", () => cssSrc)
   .replace("/*@@COUNTS@@*/", () => "const COUNTS = " + JSON.stringify(meta.counts) + ";")
   .replace("/*@@CORE@@*/", () => coreSrc)
   .replace("/*@@APP@@*/", () => appSrc);
-fs.writeFileSync("dist/index.html", html);
-for (const f of ["sw.js", "manifest.webmanifest", "icons"]) fs.rmSync(path.join("dist", f), { recursive: true, force: true });
+const hash = (...parts) => { const h = crypto.createHash("sha1"); for (const p of parts) h.update(p); return h.digest("hex").slice(0, 10); };
+// The installed app compares BUILD with version.json to know when a newer version is out.
+// The plain build (the Claude artifact) leaves BUILD empty, so it never checks.
+const BUILD = PWA ? hash(html, fs.readFileSync("dist/studies.json")) : "";
+const page = html.replace("/*@@BUILD@@*/", () => "const BUILD = " + JSON.stringify(BUILD) + ";");
+fs.writeFileSync("dist/index.html", page);
+for (const f of ["sw.js", "manifest.webmanifest", "icons", "version.json"]) fs.rmSync(path.join("dist", f), { recursive: true, force: true });
 if (PWA) {
   copyDir("pwa", "dist");
-  const hash = (...parts) => { const h = crypto.createHash("sha1"); for (const p of parts) h.update(p); return h.digest("hex").slice(0, 10); };
+  fs.writeFileSync("dist/version.json", JSON.stringify({ v: BUILD }) + "\n");
   const bibleFiles = [];
   const list = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) list(p); else bibleFiles.push(p); } };
   list("public/bible");
   bibleFiles.sort();
   const sw = fs.readFileSync("pwa/sw.js", "utf8")
-    .replace("@@SHELL@@", hash(html, fs.readFileSync("dist/studies.json"), fs.readFileSync("pwa/manifest.webmanifest")))
+    .replace("@@SHELL@@", hash(page, fs.readFileSync("dist/studies.json"), fs.readFileSync("pwa/manifest.webmanifest"), fs.readFileSync("pwa/sw.js")))
     .replace("@@BIBLE@@", hash(...bibleFiles.flatMap(p => [p, fs.readFileSync(p)])));
   fs.writeFileSync("dist/sw.js", sw);
   console.log("pwa: manifest, icons and service worker added");
 }
-console.log(`ok: ${studies.length} studies, ${sessions} sessions, ${VOTD.length} votd, ${STORIES.length} stories, ${PLANS.length} plans; index.html ${(html.length / 1024).toFixed(0)} KB, studies.json ${(fs.statSync("dist/studies.json").size / 1024).toFixed(0)} KB`);
+console.log(`ok: ${studies.length} studies, ${sessions} sessions, ${VOTD.length} votd, ${STORIES.length} stories, ${PLANS.length} plans; index.html ${(page.length / 1024).toFixed(0)} KB, studies.json ${(fs.statSync("dist/studies.json").size / 1024).toFixed(0)} KB`);
 if (process.argv.includes("--plans")) for (const p of PLANS) { const d = buildPlan(p); console.log(p.id, d.length, d.slice(0, 3).map(x => x.join(", ")).join(" | "), "...", d.slice(-2).map(x => x.join(", ")).join(" | ")); }
 if (process.argv.includes("--refs")) for (const s of studies) for (const x of s.sessions) console.log(s.id.padEnd(20), x.ref.padEnd(34), formatRef(x.ref));
