@@ -193,7 +193,7 @@ function shortVerse(text) {
 const wordCands = say => say.split(" ").map(bare).filter((w, j, a) => w.length >= 3 && w.length <= 6 && /^\p{L}+$/u.test(w) && !STOPW.has(w.toLowerCase()) && a.indexOf(w) === j)
   .sort((a, b) => a.length - b.length).slice(0, 3);
 // What the narrator says around the story's own lines.
-const SAY = { find: "Find the word", pray: "Let’s pray.", say: "Say it with me.", ok: ["Great job!", "That’s right!", "Well done!", "You got it!"], no: "Not quite. Try again!",
+const SAY = { find: "Find the word", book: "Which book of the Bible is this story in?", pray: "Let’s pray.", say: "Say it with me.", ok: ["Great job!", "That’s right!", "Well done!", "You got it!"], no: "Not quite. Try again!",
   win: ["You did it!", "Great job!", "Perfect!"], verse: "Listen to the verse." };
 // Recorded lines are named by a hash of their words, so the app finds a recording for any text it says.
 const voiceKey = text => {

@@ -12,7 +12,7 @@
   --sh:0 1px 3px rgba(13,59,73,.06),0 14px 34px rgba(13,59,73,.09);
   --sky1:#9fc3d3;--sky2:#dce9e7;--sky3:#f7d6b0;--far:#8aaaae;--sea-a:#5a96a0;--sea-b:#2e717f;--sea-c:#1e5665;--foam:rgba(255,255,255,.5);
   --rock:#203739;--rock2:#34514e;--tower:#fdf8ee;--band:#c9483a;--lamp:#ffcd57;--hull:#22343a;--grass:#5f8f6c;--sail:#fdf8ee;
-  --sun-op:1;--moon-op:0;--star-op:0;--glow-op:.7;--refl-op:.35;--beam-op:.55;--hero-ink:#0d2a33;--grain-op:.32;
+  --sun-op:1;--moon-op:0;--star-op:0;--glow-op:.7;--refl-op:.35;--beam-op:.55;--hero-ink:#0d2a33;--grain-op:.32;--scn-f:none;
   --display:"Fraunces",Georgia,serif;--serif:"Lora",Georgia,"Times New Roman",serif;--sans:"Nunito",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --heb:"Noto Serif Hebrew","Times New Roman",serif;--fs:19px;--lh:1.7;--tab:64px;--gap:10px}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;
@@ -24,7 +24,7 @@
   --sh:0 1px 3px rgba(0,0,0,.35),0 14px 34px rgba(0,0,0,.35);
   --sky1:#030b12;--sky2:#0a1f2e;--sky3:#183b51;--far:#0c2532;--sea-a:#0d3240;--sea-b:#092733;--sea-c:#061b23;--foam:rgba(190,230,240,.22);
   --rock:#03090c;--rock2:#08161b;--tower:#d9d3c7;--band:#a6402f;--lamp:#ffd36b;--hull:#02070a;--grass:#071a16;--sail:#c7c2b6;
-  --sun-op:0;--moon-op:1;--star-op:.9;--glow-op:1;--refl-op:.7;--beam-op:.85;--grain-op:.22;--hero-ink:#f5efe3}}
+  --sun-op:0;--moon-op:1;--star-op:.9;--glow-op:1;--refl-op:.7;--beam-op:.85;--grain-op:.22;--scn-f:brightness(.84) saturate(.9);--hero-ink:#f5efe3}}
 :root[data-theme=dark]{color-scheme:dark;
   --bg:#06131a;--paper:#0c1e26;--paper2:#10262f;--paper3:#17323c;--ink:#e8f1ef;--ink2:#a8bdc2;--ink3:#6e878e;--line:#1c3540;
   --sea:#04111a;--sea2:#0b2531;--seaink:#e8f1ef;--light:#ffc45a;--lightink:#241800;--lightsoft:#2b2412;--glow:rgba(255,196,90,.32);--warm:#ffcf73;
@@ -34,7 +34,7 @@
   --sh:0 1px 3px rgba(0,0,0,.35),0 14px 34px rgba(0,0,0,.35);
   --sky1:#030b12;--sky2:#0a1f2e;--sky3:#183b51;--far:#0c2532;--sea-a:#0d3240;--sea-b:#092733;--sea-c:#061b23;--foam:rgba(190,230,240,.22);
   --rock:#03090c;--rock2:#08161b;--tower:#d9d3c7;--band:#a6402f;--lamp:#ffd36b;--hull:#02070a;--grass:#071a16;--sail:#c7c2b6;
-  --sun-op:0;--moon-op:1;--star-op:.9;--glow-op:1;--refl-op:.7;--beam-op:.85;--grain-op:.22;--hero-ink:#f5efe3}
+  --sun-op:0;--moon-op:1;--star-op:.9;--glow-op:1;--refl-op:.7;--beam-op:.85;--grain-op:.22;--scn-f:brightness(.84) saturate(.9);--hero-ink:#f5efe3}
 *{box-sizing:border-box;min-width:0}
 html{-webkit-text-size-adjust:100%;scroll-padding-top:80px}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--sans);overflow-x:clip;-webkit-tap-highlight-color:transparent}
@@ -148,7 +148,7 @@ input:focus,textarea:focus{outline:2px solid var(--light);outline-offset:0;borde
 /* home: harbor scene */
 .hero{position:relative;margin:-24px -16px 0;height:clamp(250px,64vw,300px);overflow:hidden;background:var(--sky1)}
 .hero .scene{position:absolute;inset:0;width:100%;height:100%}
-.hero::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%27180%27 height=%27180%27%3E%3Cfilter id=%27n%27%3E%3CfeTurbulence type=%27fractalNoise%27 baseFrequency=%27.85%27 numOctaves=%272%27 stitchTiles=%27stitch%27/%3E%3CfeColorMatrix values=%27.33 .33 .33 0 0 .33 .33 .33 0 0 .33 .33 .33 0 0 0 0 0 0 1%27/%3E%3C/filter%3E%3Crect width=%27100%25%27 height=%27100%25%27 filter=%27url(%23n)%27/%3E%3C/svg%3E") 0 0/180px 180px;mix-blend-mode:overlay;opacity:var(--grain-op)}
+.hero::after,.scn::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%27180%27 height=%27180%27%3E%3Cfilter id=%27n%27%3E%3CfeTurbulence type=%27fractalNoise%27 baseFrequency=%27.85%27 numOctaves=%272%27 stitchTiles=%27stitch%27/%3E%3CfeColorMatrix values=%27.33 .33 .33 0 0 .33 .33 .33 0 0 .33 .33 .33 0 0 0 0 0 0 1%27/%3E%3C/filter%3E%3Crect width=%27100%25%27 height=%27100%25%27 filter=%27url(%23n)%27/%3E%3C/svg%3E") 0 0/180px 180px;mix-blend-mode:overlay;opacity:var(--grain-op)}
 .hero-txt,.hero-edge{z-index:2}
 .scene .stars{fill:#fff;opacity:var(--star-op)}
 .scene .sun,.scene .day{opacity:var(--sun-op)}.scene .moon{opacity:var(--moon-op)}
@@ -584,5 +584,27 @@ body.lesson #view{max-width:640px;padding:14px 18px 190px}
 .rw{border-radius:.25em;transition:background-color .12s,color .12s,box-shadow .12s}
 .rw.on{background:var(--light);color:var(--lightink);box-shadow:0 0 0 .1em var(--light)}
 .pray1{display:flex;gap:14px;align-items:center}
+/* the story's picture: soft, hand drawn, panning a little from card to card */
+.scn{position:relative;overflow:hidden;isolation:isolate;border-radius:22px;aspect-ratio:2/1;margin:0 0 16px;background:#eadfce;box-shadow:var(--sh);filter:var(--scn-f)}
+.scn svg{position:absolute;inset:0;width:100%;height:100%;transform:scale(1.08) translateX(var(--to,0%));animation:scnpan 2.6s cubic-bezier(.3,.6,.25,1) both}
+@keyframes scnpan{from{transform:scale(1.08) translateX(var(--from,0%))}to{transform:scale(1.08) translateX(var(--to,0%))}}
+.upnext .scn,.ncard .scn{aspect-ratio:2.2/1;margin:2px 0 14px;box-shadow:none}
+.scene-art .tw{animation:sctw 3.8s ease-in-out infinite}
+@keyframes sctw{0%,100%{opacity:.3}50%{opacity:1}}
+.scene-art .breathe{animation:scbreathe 7s ease-in-out infinite}
+@keyframes scbreathe{0%,100%{opacity:.72}50%{opacity:1}}
+.scene-art .drift{animation:scdrift 46s ease-in-out infinite alternate}
+@keyframes scdrift{from{transform:translateX(-12px)}to{transform:translateX(14px)}}
+.scene-art .sway{animation:scsway 8s ease-in-out infinite alternate}
+@keyframes scsway{from{transform:translateX(-7px)}to{transform:translateX(7px)}}
+.scene-art .bob{animation:scbob 5.5s ease-in-out infinite;transform-box:fill-box;transform-origin:50% 100%}
+@keyframes scbob{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(1.6px) rotate(-.7deg)}}
+.scene-art .flap{animation:scflap 1.8s ease-in-out infinite}
+@keyframes scflap{50%{transform:scaleY(.55)}}
+.scene-art .flutter{animation:scflut 7s ease-in-out infinite;transform-box:fill-box;transform-origin:50% 50%}
+@keyframes scflut{0%,100%{transform:translate(0,0)}25%{transform:translate(6px,-5px) scaleX(.7)}50%{transform:translate(12px,1px)}75%{transform:translate(5px,4px) scaleX(.75)}}
+.scene-art .flicker{animation:scflick 1.4s ease-in-out infinite alternate}
+@keyframes scflick{from{transform:scale(1,1)}to{transform:scale(.94,1.07)}}
+@media (prefers-reduced-motion:reduce){.scn svg,.scene-art *{animation:none!important}}
 .pray1 p{margin:0;font:700 clamp(24px,6.8vw,30px)/1.4 var(--sans)}
 @media (prefers-reduced-motion:reduce){.say.speaking,.hear.speaking,.say.speaking .i,.hear.speaking .i{animation:none}.say.speaking,.hear.speaking{outline:4px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:3px}}

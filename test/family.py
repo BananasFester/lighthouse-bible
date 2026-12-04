@@ -365,9 +365,11 @@ async def main():
         async def listen_checks(at):
             if at == "home":
                 check((await page.text_content(".upnext p.lt") or "").strip() == "God made everything.", "Lily's next story card shows its first short line", errors)
+                check(await page.locator(".upnext .scn svg").count() == 1, "and the story's picture", errors)
                 await page.screenshot(path=f"{OUT}/f24-listen-home.png")
                 return
             check((await page.text_content(".tellc")).strip() == "God made everything.", "Lily's story is told in very short sentences", errors)
+            check(await page.locator(".scn svg.scene-art").count() == 1, "the story card has the story's picture", errors)
             check(await page.locator(".hear[data-act=les-sayt]").is_visible(), "a big Listen button under the story card", errors)
             check(any("/voice/" in u and u.endswith(".mp3") for u in clips), "the story is read in the recorded voice", errors)
             check(await page.locator(".speaking").count() == 1, "and its button glows while it plays", errors)
@@ -390,7 +392,20 @@ async def main():
         await page.evaluate("location.hash = '#me-family'"); await page.wait_for_timeout(500)
         await page.click(f"[data-act=pf-edit][data-id='{prof['Lily']}']"); await page.wait_for_timeout(300)
         await page.click("[data-act=pf-slv][data-v='2']"); await page.click("[data-act=pf-save]"); await page.wait_for_timeout(500)
-        cls, seen = await lesson_for("Lily")
+        async def along_checks(at):
+            if at == "home": clips.clear(); return
+            # the lesson fetches its story's recordings when it opens, so look at everything it asked for
+            check(any("-more-" in u for u in clips), f"Read along's story is read in the recorded voice too ({[u.rsplit('/', 1)[-1] for u in clips]})", errors)
+            await page.click("[data-act=les-sayt]"); await page.wait_for_timeout(300)
+            words = await page.eval_on_selector_all(".tellc .rw", "els => els.map(e => e.textContent)")
+            lit = []
+            for _ in range(40):
+                w = await page.evaluate("[...document.querySelectorAll('.tellc .rw.on')].map(e => e.textContent)")
+                if w and (not lit or lit[-1] != w[0]): lit.append(w[0])
+                await page.wait_for_timeout(60)
+            check(len(lit) >= 3 and lit[:3] == words[:3], f"and its words light up as they are read ({lit[:4]})", errors)
+            await page.screenshot(path=f"{OUT}/f27-along-words.png")
+        cls, seen = await lesson_for("Lily", None, along_checks)
         check("lv2" in cls and "From the Bible" in seen and "Pick the missing word" in seen, f"Lily on Read along gets the verses and word games ({seen})", errors)
         await ctx.close()
         await br.close()

@@ -1,4 +1,4 @@
-"""Records the Listen level's lines (the kids' stories for children learning to read) in a calm, natural voice,
+"""Records the lines of the kids' story lessons (every level, and each story's passage) in a calm, natural voice,
 with the time each word starts, so the app can light up the words as they are read.
 
   node build.mjs --voice-lines          writes data_raw/voice-lines.json ({key: text})
